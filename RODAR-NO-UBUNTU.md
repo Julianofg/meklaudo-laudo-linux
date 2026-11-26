@@ -9,13 +9,13 @@ Quem vende a placa roda o laudo no computador dele, sem fotos e sem os dados do 
 ```sh
 curl -fsSL -o laudo-vendedor.sh \
   https://raw.githubusercontent.com/Julianofg/meklaudo-laudo-linux/257ad8b5ac3687e572390f12c15d9d0771004bd9/laudo-vendedor.sh
-echo '99e2d93d21e97514f9f46d1924cf8e3cfdee0db9ff46fd12037133ef6df3e68d  laudo-vendedor.sh' | sha256sum -c - && bash laudo-vendedor.sh
+echo 'af57e413ed2ebcc577be3a9d23178cf36ccc613c55c5be6b9ce79396a63e4f60  laudo-vendedor.sh' | sha256sum -c - && bash laudo-vendedor.sh
 ```
 
 O SHA-256 desse arquivo é:
 
 ```text
-99e2d93d21e97514f9f46d1924cf8e3cfdee0db9ff46fd12037133ef6df3e68d
+af57e413ed2ebcc577be3a9d23178cf36ccc613c55c5be6b9ce79396a63e4f60
 ```
 
 Se houver mais de uma AMD, baixe o arquivo e rode `bash laudo-vendedor.sh --bdf 0000:05:00.0`.

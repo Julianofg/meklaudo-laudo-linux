@@ -7,7 +7,7 @@
 set -euo pipefail
 
 # Versão imutável do gerador, conferida antes de importar.
-REF_GERADOR="7070caea141156b8cc2413a72959a3e206e3b511"
+REF_GERADOR="59080f15bae99181a70562765918bea4e5568f95"
 HASH_GERAR="2356e254fec4b16df8437d85a11bc7d8e3b0fcef5bbf1e2a0e0c08b1a575e084"
 HASH_SEGURANCA="87f732220df5127924d5098677a6f02369e754d2e0dc70ff52f886ed0a66850e"
 BASE="${LAUDO_VENDEDOR_BASE:-https://raw.githubusercontent.com/Julianofg/meklaudo-laudo-linux/${REF_GERADOR}}"
