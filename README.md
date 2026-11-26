@@ -9,7 +9,7 @@ No computador do vendedor, sem clonar o repositório e sem fotos:
 ```sh
 curl --connect-timeout 15 --max-time 120 -fsSL -o laudo-vendedor.sh \
   https://raw.githubusercontent.com/Julianofg/meklaudo-laudo-linux/14356cbbe09a5b2ddeca9065dfa3e86ff0bd683f/laudo-vendedor.sh && \
-echo 'f6644365ed70e2da63c63b3e261175ec59192ef2edc2650765e6cebd3122eae5  laudo-vendedor.sh' | sha256sum -c - && bash laudo-vendedor.sh
+echo '36c36ee141f0e87ae935e5f7864fe39acd178250935d16f2e939532f25b4aa53  laudo-vendedor.sh' | sha256sum -c - && bash laudo-vendedor.sh
 ```
 
 O caminho com o repositório clonado, na pasta deste arquivo:
