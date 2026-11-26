@@ -575,12 +575,12 @@ def scan_amdgpu_log(bdf, since=None):
     return seg.juntar_kernel([boot, janela], bdf)
 
 
-def _spawn(cmd, log_path, env):
+def _spawn(cmd, log_path, env, cwd=None):
     seg.escrever_exclusivo(log_path, "", texto=True)
-    return _spawn_anexo(cmd, log_path, env)
+    return _spawn_anexo(cmd, log_path, env, cwd=cwd)
 
 
-def _spawn_anexo(cmd, log_path, env):
+def _spawn_anexo(cmd, log_path, env, cwd=None):
     """Abre o log já existente no fim. Não apaga o que a rodada anterior gravou."""
     inicio_log = os.path.getsize(log_path)
     log = open(log_path, "a", encoding="utf-8", newline="\n")
@@ -591,6 +591,8 @@ def _spawn_anexo(cmd, log_path, env):
             "stdin": subprocess.DEVNULL,
             "env": env,
         }
+        if cwd is not None:
+            kwargs["cwd"] = cwd
         if os.name == "nt":
             kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
         else:
@@ -921,7 +923,7 @@ def stress_run(dev_path, bdf, duration_s, out_dir, memtest_tar):
                 os.remove(log3)
         if deve_iniciar_memtest(render_na_sonda):
             try:
-                grupo_vram = _spawn(_prefixo([binario]), logv, env)
+                grupo_vram = _spawn(_prefixo([binario]), logv, env, cwd=os.path.dirname(binario))
                 grupos.append(grupo_vram)
             except Exception as exc:
                 vazio["vram_nota"] = str(exc)

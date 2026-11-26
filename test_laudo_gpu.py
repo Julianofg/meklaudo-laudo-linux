@@ -1719,6 +1719,96 @@ class VendedorScriptTest(unittest.TestCase):
             import shutil
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_conferencia_final_no_tar_preserva_medicao_e_recusa_codigo_errado(self):
+        import io
+        import shutil
+        import tarfile
+        import tempfile
+        from contextlib import redirect_stdout
+        from pathlib import Path
+
+        def pacote_com_executavel(tmp):
+            pasta = ConferenciaCodigoTest()._pacote(tmp)
+            privado = pasta / "memtest-privado"
+            privado.mkdir()
+            (privado / "memtest_vulkan").write_bytes(b"executavel")
+            (privado / "memtest_vulkan.log").write_text("log de trabalho\n", encoding="utf-8")
+            return pasta
+
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            pasta = pacote_com_executavel(tmp)
+            destino = tmp / "saida"
+            proc = self._rodar({
+                "LAUDO_VENDEDOR_SO_EMPACOTAR": "1",
+                "LAUDO_VENDEDOR_PASTA": str(pasta),
+                "LAUDO_VENDEDOR_DESTINO": str(destino),
+                "LAUDO_VENDEDOR_BDF": "0000:05:00.0",
+            })
+            texto = proc.stdout + proc.stderr
+            self.assertEqual(proc.returncode, 0, texto)
+            self.assertNotIn("NAO CONFERIDO", texto)
+            self.assertNotIn("Apaguei", texto)
+            arquivos = list(destino.glob("laudo-*-0000-05-00.0.tar.gz"))
+            self.assertEqual(len(arquivos), 1, texto)
+            self.assertFalse(list(destino.glob("*NAO-CONFERIDO*")))
+            codigo = (pasta / "conferencia.txt").read_text(encoding="utf-8").split("codigo=", 1)[1].splitlines()[0]
+            self.assertIn(codigo, texto)
+            with tarfile.open(arquivos[0], "r:gz") as tar:
+                nomes = tar.getnames()
+            self.assertTrue(any(nome.endswith("manifest.json") for nome in nomes))
+            self.assertFalse(any("memtest" in nome for nome in nomes))
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                self.assertEqual(gerador.main(["--conferir", str(arquivos[0]), "--codigo", codigo]), 0)
+            self.assertIn("O pacote confere com o código anotado.", buf.getvalue())
+            with self.assertRaises(SystemExit) as errado:
+                gerador.main(["--conferir", str(arquivos[0]), "--codigo", "0000-0000-0000"])
+            self.assertIn("não bate", str(errado.exception))
+
+            falha = tmp / "falha"
+            bindir = tmp / "bin"
+            bindir.mkdir()
+            real = shutil.which("python3")
+            (bindir / "python3").write_text(
+                "#!/bin/sh\n"
+                "for a in \"$@\"; do\n"
+                "  case \"$a\" in *.tar.gz) printf '%s\\n' 'conferência recusada de propósito' >&2; exit 1 ;; esac\n"
+                "done\n"
+                "exec \"$PYTHON_REAL\" \"$@\"\n",
+                encoding="utf-8",
+            )
+            (bindir / "python3").chmod(0o755)
+            pasta_falha = pacote_com_executavel(tmp / "origem-falha")
+            proc_falha = self._rodar({
+                "LAUDO_VENDEDOR_SO_EMPACOTAR": "1",
+                "LAUDO_VENDEDOR_PASTA": str(pasta_falha),
+                "LAUDO_VENDEDOR_DESTINO": str(falha),
+                "LAUDO_VENDEDOR_BDF": "0000:05:00.0",
+                "PYTHON_REAL": real,
+                "PATH": str(bindir) + os.pathsep + os.environ.get("PATH", ""),
+            })
+            relato = proc_falha.stdout + proc_falha.stderr
+            self.assertNotEqual(proc_falha.returncode, 0, relato)
+            self.assertIn("Não aceite", relato)
+            self.assertIn("Não é aprovação", relato)
+            self.assertNotIn("Apaguei", relato)
+            preservados = list(falha.glob("*.NAO-CONFERIDO.tar.gz"))
+            self.assertEqual(len(preservados), 1, relato)
+            self.assertEqual(list(falha.glob("laudo-*-0000-05-00.0.tar.gz")), [])
+            motivo = Path(str(preservados[0]) + ".motivo.txt")
+            self.assertTrue(motivo.is_file(), relato)
+            explicacao = motivo.read_text(encoding="utf-8")
+            self.assertIn("Não aceite", explicacao)
+            self.assertIn("Não é aprovação", explicacao)
+            self.assertIn("conferência recusada de propósito", explicacao)
+            with tarfile.open(preservados[0], "r:gz") as tar:
+                nomes_falha = tar.getnames()
+            self.assertTrue(any(nome.endswith("manifest.json") for nome in nomes_falha))
+            self.assertFalse(any("memtest" in nome for nome in nomes_falha))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 class RevisaoAdversarialTest(unittest.TestCase):
     def test_02_nome_duplicado_nao_identifica_placa(self):
@@ -1836,6 +1926,44 @@ class RevisaoAdversarialTest(unittest.TestCase):
                 proc = subprocess.run(["bash", "-c", linha], cwd=tmp, capture_output=True)
                 self.assertNotEqual(proc.returncode, 0)
                 self.assertFalse(Path(tmp, "executado").exists())
+
+    def test_12_memtest_grava_o_log_na_pasta_de_trabalho(self):
+        import inspect
+        import shutil
+        import tempfile
+        from pathlib import Path
+
+        fonte = inspect.getsource(gerador.stress_run)
+        self.assertIn("cwd=os.path.dirname(binario)", fonte)
+        trabalho = Path(tempfile.mkdtemp())
+        vendedor = Path(tempfile.mkdtemp())
+        antes = None
+        origem = Path.cwd()
+        solto = origem / "memtest_vulkan.log"
+        if solto.exists():
+            antes = (solto.stat().st_mtime_ns, solto.stat().st_size)
+        try:
+            os.chdir(vendedor)
+            log = trabalho / "estresse-vram.log"
+            grupo = gerador._spawn(
+                [sys.executable, "-c", "open('memtest_vulkan.log','w',encoding='utf-8').write('log\\n')"],
+                str(log),
+                os.environ.copy(),
+                cwd=str(trabalho),
+            )
+            codigo = grupo.proc.wait(timeout=5)
+            gerador._fechar_log(grupo)
+            self.assertEqual(codigo, 0)
+            self.assertEqual((trabalho / "memtest_vulkan.log").read_text(encoding="utf-8"), "log\n")
+            self.assertFalse((vendedor / "memtest_vulkan.log").exists())
+            if antes is None:
+                self.assertFalse(solto.exists())
+            else:
+                self.assertEqual((solto.stat().st_mtime_ns, solto.stat().st_size), antes)
+        finally:
+            os.chdir(origem)
+            shutil.rmtree(trabalho, ignore_errors=True)
+            shutil.rmtree(vendedor, ignore_errors=True)
 
     def test_11_guia_sem_preparacao_na_secao_vendedor_e_limites_honestos(self):
         from pathlib import Path

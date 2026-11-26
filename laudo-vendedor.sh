@@ -8,7 +8,7 @@ set -euo pipefail
 
 # Versão imutável do gerador, conferida antes de importar.
 REF_GERADOR="59080f15bae99181a70562765918bea4e5568f95"
-HASH_GERAR="2356e254fec4b16df8437d85a11bc7d8e3b0fcef5bbf1e2a0e0c08b1a575e084"
+HASH_GERAR="83ce7e81bc99acd5668356f3ec239eae163f62e9c0ea2e4c4701273478901c3f"
 HASH_SEGURANCA="87f732220df5127924d5098677a6f02369e754d2e0dc70ff52f886ed0a66850e"
 BASE="${LAUDO_VENDEDOR_BASE:-https://raw.githubusercontent.com/Julianofg/meklaudo-laudo-linux/${REF_GERADOR}}"
 
@@ -103,6 +103,51 @@ executar_interrompivel() {
 }
 
 ARQUIVO_PACOTE=""
+conferir_entregue() {
+  local arq="$1"
+  local relato recusado motivo
+  relato="$(mktemp)"
+  if env -u PYTHONHOME -u PYTHONPATH -u LD_LIBRARY_PATH python3 - "$TMP" "$(dirname "${BASH_SOURCE[0]}")" "$arq" >"$relato" 2>&1 <<'PY'
+import os
+import sys
+sys.path[:0] = sys.argv[1:3]
+import gerar_laudo_gpu as g
+arquivo = sys.argv[3]
+aberto = g.abrir_pacote(arquivo)
+try:
+    digest, _bruto = g.seg.sha256_arquivo(os.path.join(aberto.raiz, "manifest.json"))
+    codigo = g.codigo_de_digest(digest)
+    g.exigir_codigo(aberto.raiz, codigo)
+    g.mostrar_codigo(digest, codigo)
+finally:
+    aberto.fechar()
+PY
+  then
+    cat "$relato"
+    rm -f -- "$relato"
+    return 0
+  fi
+  recusado="$(dirname "$arq")/$(basename "$arq" .tar.gz).NAO-CONFERIDO.tar.gz"
+  if [ -e "$recusado" ]; then
+    rm -f -- "$relato"
+    erro "Não consegui preservar o pacote: já existe $recusado"
+  fi
+  mv -- "$arq" "$recusado"
+  chmod 600 "$recusado"
+  motivo="${recusado}.motivo.txt"
+  {
+    printf '%s\n' "NAO CONFERIDO. Não aceite este pacote. Não é aprovação."
+    printf '%s\n' "A conferência final falhou. A medição foi preservada neste arquivo para não se perder."
+    cat "$relato"
+  } > "$motivo"
+  chmod 600 "$motivo"
+  rm -f -- "$relato"
+  ARQUIVO_PACOTE=""
+  aviso "Não aceite este pacote. Não é aprovação."
+  aviso "A medição foi preservada. Não entregue este arquivo: $recusado"
+  aviso "O erro está em: $motivo"
+  erro "O pacote não conferiu com o próprio código. Ele ficou como NAO-CONFERIDO."
+}
 empacotar() {
   local pasta="$1" destino="$2" bdf="$3"
   local data nome arq etapa codigo_txt
@@ -130,6 +175,7 @@ PYPACOTE
   PARCIAL=""
   chmod 600 "$arq"
   ARQUIVO_PACOTE="$arq"
+  conferir_entregue "$arq"
   codigo_txt="$(awk -F= '/^codigo=/{print $2; exit}' "$pasta/conferencia.txt" 2>/dev/null || true)"
   printf '%s\n' "O arquivo para enviar ao dono está em:"
   printf '%s\n' "$arq"
@@ -428,22 +474,6 @@ fi
 
 info "7. Pacote único"
 empacotar "$SAIDA" "$DESTINO" "$BDF"
-
-if ! env -u PYTHONHOME -u PYTHONPATH -u LD_LIBRARY_PATH python3 - "$TMP" "$SAIDA" <<'PY'
-import os
-import sys
-sys.path.insert(0, sys.argv[1])
-import gerar_laudo_gpu as g
-pasta = sys.argv[2]
-digest, _bruto = g.seg.sha256_arquivo(os.path.join(pasta, "manifest.json"))
-codigo = g.codigo_de_digest(digest)
-g.exigir_codigo(pasta, codigo)
-g.mostrar_codigo(digest, codigo)
-PY
-then
-  rm -f -- "$ARQUIVO_PACOTE"
-  erro "O pacote não conferiu com o próprio código. Apaguei o arquivo."
-fi
 
 aviso "Anote o código fora deste computador, antes de entregar o arquivo."
 aviso "Isto mostra que o pacote não mudou depois da anotação. Não é assinatura digital."

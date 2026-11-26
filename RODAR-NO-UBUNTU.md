@@ -9,20 +9,20 @@ Quem vende a placa roda o laudo no computador dele, sem fotos e sem os dados do 
 ```sh
 curl --connect-timeout 15 --max-time 120 -fsSL -o laudo-vendedor.sh \
   https://raw.githubusercontent.com/Julianofg/meklaudo-laudo-linux/14356cbbe09a5b2ddeca9065dfa3e86ff0bd683f/laudo-vendedor.sh && \
-echo 'af57e413ed2ebcc577be3a9d23178cf36ccc613c55c5be6b9ce79396a63e4f60  laudo-vendedor.sh' | sha256sum -c - && bash laudo-vendedor.sh
+echo 'f6644365ed70e2da63c63b3e261175ec59192ef2edc2650765e6cebd3122eae5  laudo-vendedor.sh' | sha256sum -c - && bash laudo-vendedor.sh
 ```
 
 O SHA-256 desse arquivo é:
 
 ```text
-af57e413ed2ebcc577be3a9d23178cf36ccc613c55c5be6b9ce79396a63e4f60
+f6644365ed70e2da63c63b3e261175ec59192ef2edc2650765e6cebd3122eae5
 ```
 
 Se houver mais de uma AMD, baixe o arquivo e rode `bash laudo-vendedor.sh --bdf 0000:05:00.0`.
 
 A senha de administrador, se faltar programa ou grupo, aparece numa caixa (pkexec, ou sudo com zenity/kdialog) ou no terminal. O gerador não roda com sudo. O comando não aceita nem remove repositório do apt. Não há foto nem procedência: o que não foi declarado sai como «não informado».
 
-No fim fica um único arquivo, `~/laudos-meklaudo/laudo-<data>-<bdf>.tar.gz`, com apenas as evidências listadas e conferidas. Executáveis de trabalho ficam fora; os temporários são removidos ao sair. Interrupções deixam aviso `interrompido.txt`, sem aprovação, e removem o pacote parcial. O código em letras grandes é o mesmo da seção 10. Anote-o fora desse computador e mande só o arquivo.
+No fim fica um único arquivo, `~/laudos-meklaudo/laudo-<data>-<bdf>.tar.gz`, com apenas as evidências listadas e conferidas. A conferência final olha esse arquivo, não a pasta de trabalho. Executáveis de trabalho ficam fora; os temporários são removidos ao sair. Se essa conferência falhar, o arquivo é renomeado para `laudo-<data>-<bdf>.NAO-CONFERIDO.tar.gz`, com o erro ao lado: não aceite e não é aprovação. Interrupções deixam aviso `interrompido.txt`, sem aprovação, e removem o pacote parcial. O código em letras grandes é o mesmo da seção 10. Anote-o fora desse computador e mande só o arquivo conferido.
 
 O caminho com o repositório clonado continua sendo um comando na pasta deste arquivo:
 
