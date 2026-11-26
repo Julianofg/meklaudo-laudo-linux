@@ -18,7 +18,7 @@ bash laudo-vendedor.sh
 O SHA-256 desse arquivo é:
 
 ```text
-2316cd0df7397772850f9f1997441c5a11d6ca9eb79d304ee7adfbe5778d88aa
+82264458a49f013685e5c0e513cae7d88fcd1412173ec4a0757e988a5b3c180d
 ```
 
 Se houver mais de uma AMD, baixe o arquivo e rode `bash laudo-vendedor.sh --bdf 0000:05:00.0`.

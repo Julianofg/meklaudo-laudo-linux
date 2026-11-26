@@ -13,7 +13,7 @@
 set -euo pipefail
 
 # Quarenta zeros: o commit público do gerador ainda não existe.
-REF_GERADOR="0000000000000000000000000000000000000000"
+REF_GERADOR="7070caea141156b8cc2413a72959a3e206e3b511"
 HASH_GERAR="638438969c7b4709933c3fe76f8bd5386c796c8abc18a021c87cab0157089b65"
 HASH_SEGURANCA="cfd5bf354d6e2d36792f1ee29f87fd817394553ddd3cb35c5107cf8331ac4aca"
 BASE="${LAUDO_VENDEDOR_BASE:-https://raw.githubusercontent.com/Julianofg/meklaudo-laudo-linux/${REF_GERADOR}}"
