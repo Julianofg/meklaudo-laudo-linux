@@ -9,8 +9,7 @@ No computador do vendedor, sem clonar o repositório e sem fotos:
 ```sh
 curl -fsSL -o laudo-vendedor.sh \
   https://raw.githubusercontent.com/Julianofg/meklaudo-laudo-linux/257ad8b5ac3687e572390f12c15d9d0771004bd9/laudo-vendedor.sh
-sha256sum laudo-vendedor.sh
-bash laudo-vendedor.sh
+echo '99e2d93d21e97514f9f46d1924cf8e3cfdee0db9ff46fd12037133ef6df3e68d  laudo-vendedor.sh' | sha256sum -c - && bash laudo-vendedor.sh
 ```
 
 O caminho com o repositório clonado, na pasta deste arquivo:
@@ -37,7 +36,7 @@ Para conferir os critérios sem ler hardware:
 python3 gerar_laudo_gpu.py --verificar
 ```
 
-A evidência antiga de uma máquina específica não entra neste repositório. Sem `--preview-json`, o gerador não reconstrói essa prévia.
+A evidência antiga de uma máquina específica não entra neste repositório.
 
 ## O que o script coleta
 
@@ -51,15 +50,13 @@ A evidência antiga de uma máquina específica não entra neste repositório. S
 | `journalctl -k -b` (dmesg só por último, marcado incompleto) | Linhas amdgpu com ring timeout ou GPU reset. |
 | JSON de procedência e pasta de fotos | Declaração do vendedor. A vitrine só publica nota presente, caixa, mineração e as fotos de frente, verso e caixa. |
 
-## O que estava fraco no protótipo
-
-Uma prévia antiga, só em repouso, não entra neste repositório. Ela não traz hostname, preço, loja, data de compra nem o serial da placa. O que estava fraco:
+## O que estava fraco nesse protótipo
 
 - O HTML cravava «APROVADA — USO LEVE CERTIFICADO» sem olhar os números.
 - Nome comercial único, «Stock», «Sem Overclock», «100% Íntegro» e clock máximo 2750 MHz estavam escritos no HTML, não na coleta.
 - O card de ventoinha repetia «0 RPM» mesmo quando o valor viesse de outro campo.
 - Se o VRM faltasse, o HTML caía em 40 °C e 41 °C.
-- O dia do sysstat ganhava mês e ano fixos, em vez da data da coleta.
+- O dia do sysstat ganhava mês e ano fixos (`/11/2026`).
 - As «~120 h» de GPU são a carga de uma sessão vezes as horas ligadas do host. Não é um contador da placa.
 - Não havia estresse, teste de VRAM, log de ring timeout / GPU reset, serial, `pp_dpm_*`, link máximo, fotos nem procedência.
 

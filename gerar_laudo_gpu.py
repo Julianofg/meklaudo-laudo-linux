@@ -114,10 +114,10 @@ def which(name):
     return shutil.which(name)
 
 
-def run_text(cmd, timeout=20):
+def run_text(cmd, timeout=20, env=None):
     try:
         out = subprocess.check_output(
-            cmd, text=True, stderr=subprocess.STDOUT, timeout=timeout, errors="replace"
+            cmd, text=True, stderr=subprocess.STDOUT, timeout=timeout, errors="replace", env=env
         )
         return out, True
     except Exception as exc:
@@ -291,6 +291,7 @@ def limites_placa(dev_path):
     hwmon = _hwmon_dir(dev_path)
     limites = {"junction_aprovacao_c": 92, "junction_corte_c": 105,
                "junction_fonte": "critério conservador do laudo (92 °C; corte 105 °C)",
+               "power_cap_default_w": None, "power_cap_max_w": None, "power_estado": "sem referência",
                "power_cap_w": None, "power_fonte": "não disponível"}
     if not hwmon:
         return limites
@@ -299,6 +300,11 @@ def limites_placa(dev_path):
         limites["power_fonte"] = os.path.join(hwmon, "power1_cap")
     else:
         limites["power_cap_w"] = None
+    limites["power_cap_default_w"] = _scaled(hwmon, "power1_cap_default", 1e-6)
+    limites["power_cap_max_w"] = _scaled(hwmon, "power1_cap_max", 1e-6)
+    atual, padrao = limites["power_cap_w"], limites["power_cap_default_w"]
+    if all(seg.numero_finito(v) and v > 0 for v in (atual, padrao)):
+        limites["power_estado"] = "reduzido" if atual < padrao else "padrão ou maior"
     sensores = []
     for nome in ("temp2_crit", "temp2_emergency"):
         valor = _scaled(hwmon, nome, 0.001)
@@ -361,6 +367,8 @@ def read_power_fan(dev_path):
         return {
             "power_avg_w": None,
             "power_cap_w": None,
+            "power_cap_default_w": None,
+            "power_cap_max_w": None,
             "fan_rpm": None,
             "fan_pwm": None,
             "pwm_max": None,
@@ -371,6 +379,8 @@ def read_power_fan(dev_path):
     return {
         "power_avg_w": power,
         "power_cap_w": _scaled(hwmon, "power1_cap", 1e-6),
+        "power_cap_default_w": _scaled(hwmon, "power1_cap_default", 1e-6),
+        "power_cap_max_w": _scaled(hwmon, "power1_cap_max", 1e-6),
         "fan_rpm": _scaled(hwmon, "fan1_input", 1.0),
         "fan_pwm": _scaled(hwmon, "pwm1", 1.0),
         "pwm_max": _scaled(hwmon, "pwm1_max", 1.0),
@@ -528,6 +538,8 @@ def snapshot(dev_path):
         "temp_mem_c": temps["temp_mem_c"],
         "power_avg_w": power["power_avg_w"],
         "power_cap_w": power["power_cap_w"],
+        "power_cap_default_w": power["power_cap_default_w"],
+        "power_cap_max_w": power["power_cap_max_w"],
         "gpu_busy_percent": read_int(os.path.join(dev_path, "gpu_busy_percent")),
         "fan_rpm": power["fan_rpm"],
         "fan_pwm": power["fan_pwm"],
@@ -546,9 +558,6 @@ def ler_kernel(since=None):
     text, ok = run_text(cmd, timeout=25)
     if ok:
         return {"ok": True, "texto": text, "fonte": "journalctl -k -b", "truncado": False}
-    text, ok = run_text(["sudo", "-n"] + cmd, timeout=25)
-    if ok:
-        return {"ok": True, "texto": text, "fonte": "sudo -n journalctl -k -b", "truncado": False}
     text, ok = run_text(["dmesg", "-T"], timeout=25)
     if ok:
         return {
@@ -573,6 +582,7 @@ def _spawn(cmd, log_path, env):
 
 def _spawn_anexo(cmd, log_path, env):
     """Abre o log já existente no fim. Não apaga o que a rodada anterior gravou."""
+    inicio_log = os.path.getsize(log_path)
     log = open(log_path, "a", encoding="utf-8", newline="\n")
     try:
         kwargs = {
@@ -590,7 +600,9 @@ def _spawn_anexo(cmd, log_path, env):
         log.close()
         raise
     proc._mek_log = log
-    return seg.GrupoProc(proc)
+    grupo = seg.GrupoProc(proc)
+    grupo.inicio_log = inicio_log
+    return grupo
 
 
 def _fechar_log(grupo):
@@ -846,7 +858,7 @@ def stress_run(dev_path, bdf, duration_s, out_dir, memtest_tar):
     logv = os.path.join(out_dir, "estresse-vram.log")
     env = seg.ambiente_gpu(bdf, device_id)
     # Consulta sem carga. O nome do renderizador será comparado com a identidade PCI.
-    info_vk, info_ok = run_text(["vulkaninfo"], timeout=30)
+    info_vk, info_ok = run_text(["vulkaninfo"], timeout=30, env=env)
     nomes_vulkan = seg.nomes_vulkan_confirmados(info_vk if info_ok else "", bdf, device_id)
     seg.escrever_exclusivo(os.path.join(out_dir, "identidade-vulkan.txt"), info_vk, texto=True)
     grupos = []
@@ -939,6 +951,11 @@ def stress_run(dev_path, bdf, duration_s, out_dir, memtest_tar):
             ativo_3d["grupo"] = novo
             return novo
 
+        def validar_rodada(grupo):
+            with open(log3, "rb") as handle:
+                handle.seek(grupo.inicio_log)
+                return re.search(rb"Score\s*[:=]\s*[0-9]+", handle.read(), re.I) is not None
+
         estado, amostras, sob_carga = seg.vigiar(
             ler,
             grupos,
@@ -948,6 +965,7 @@ def stress_run(dev_path, bdf, duration_s, out_dir, memtest_tar):
             medir_progresso=medir if grupo_3d is not None else None,
             religar_3d=religar if comando_3d else None,
             limite_junction=limites["junction_corte_c"],
+            validar_rodada=validar_rodada,
         )
     finally:
         try:
@@ -972,7 +990,9 @@ def stress_run(dev_path, bdf, duration_s, out_dir, memtest_tar):
     sob_3d = estado.get("sob_3d") or 0
     sob_vram = estado.get("sob_vram") or 0
     marcas = estado.get("marcas_3d") or []
-    classe_3d = seg.classificar_janela_3d(duration_s, sob_3d, marcas, codigo_3d)
+    classe_3d = seg.classificar_janela_3d(duration_s, sob_3d, marcas, codigo_3d, sinais_supervisor=getattr(ultimo_3d, "sinais_supervisor", ()))
+    if estado.get("falha_3d"):
+        classe_3d = "inconclusivo"
     travou = classe_3d == "reprovado"
     vram = seg.parse_vram_log(
         logv_txt,
@@ -984,7 +1004,7 @@ def stress_run(dev_path, bdf, duration_s, out_dir, memtest_tar):
     )
     render_ok = bool(ferramenta) and seg.render_confirma_placa(log3_txt, bdf, device_id, nomes_vulkan)
     cobertura = seg.cobertura_sensores(amostras)
-    carga_termica_ok = carga_termica_suficiente(amostras)
+    carga_termica_ok = carga_termica_suficiente(amostras, limites)
     janela_ok = (
         classe_3d == "sustentou"
         and render_ok
@@ -1043,6 +1063,8 @@ def stress_run(dev_path, bdf, duration_s, out_dir, memtest_tar):
         "classe_3d": classe_3d,
         "carga_termica_ok": carga_termica_ok,
         "codigo_3d": codigo_3d,
+        "rodadas_3d": estado.get("rodadas_3d", []),
+        "falha_3d": estado.get("falha_3d", False),
         "janela_ok": janela_ok,
         "bloqueado": False,
         "travou": travou,
@@ -1051,20 +1073,24 @@ def stress_run(dev_path, bdf, duration_s, out_dir, memtest_tar):
     }
 
 
-def carga_termica_suficiente(amostras):
-    """Critério conservador do laudo, não uma especificação do fabricante.
-
-    GPU ≥90% ocupada e potência ≥90% do teto em ≥90% das leituras.
-    Temperatura baixa, sozinha, não distingue carga leve de refrigeração boa.
-    """
+def carga_termica_suficiente(amostras, limites=None):
+    """Congela o teto inicial; sem padrão confiável não aprova a térmica."""
+    if not amostras:
+        return False
+    referencia = limites if limites is not None else amostras[0]
+    cap = referencia.get("power_cap_w")
+    padrao = referencia.get("power_cap_default_w")
+    if not all(seg.numero_finito(v) and v > 0 for v in (cap, padrao)) or cap < padrao:
+        return False
     fortes = 0
     for amostra in amostras:
-        busy = amostra.get("gpu_busy_percent")
-        power = amostra.get("power_avg_w")
-        cap = amostra.get("power_cap_w")
-        if all(seg.numero_finito(v) for v in (busy, power, cap)):
-            fortes += 90 <= busy <= 100 and cap > 0 and power >= 0.9 * cap
-    return bool(amostras) and fortes / len(amostras) >= 0.9
+        # Toda mudança de teto invalida a avaliação; nunca acompanha um teto reduzido.
+        if amostra.get("power_cap_w") != cap:
+            return False
+        busy, power = amostra.get("gpu_busy_percent"), amostra.get("power_avg_w")
+        if all(seg.numero_finito(v) for v in (busy, power)):
+            fortes += 90 <= busy <= 100 and power >= 0.9 * cap
+    return fortes / len(amostras) >= 0.9
 
 
 def agregados(samples):
@@ -1433,6 +1459,8 @@ CSV_FIELDS = [
     "temp_mem_c",
     "power_avg_w",
     "power_cap_w",
+    "power_cap_default_w",
+    "power_cap_max_w",
     "gpu_busy_percent",
     "fan_rpm",
     "fan_pwm",
@@ -1950,8 +1978,10 @@ def build_report(ident, leitura, clocks, stress, log_info, proveniencia, fotos, 
     stress["agregados"] = agreg
     termica_ok = (
         bool(stress.get("janela_ok"))
-        and carga_termica_suficiente(stress.get("amostras") or [])
+        and seg.janela_valida(stress.get("duracao_pedida_s"), stress.get("sob_carga_s"), stress.get("cobertura"))
+        and carga_termica_suficiente(stress.get("amostras") or [], stress.get("limites"))
         and not stress.get("motivo")
+        and not stress.get("falha_3d")
         and bool((ident or {}).get("placa_confirmada"))
     )
     if stress.get("corte_seguranca"):
@@ -2222,6 +2252,8 @@ def collect_live(duration_s, skip_stress, out_dir, memtest_tar):
         "temp_mem_c": row["temp_mem_c"],
         "power_avg_w": power["power_avg_w"],
         "power_cap_w": power["power_cap_w"],
+        "power_cap_default_w": power["power_cap_default_w"],
+        "power_cap_max_w": power["power_cap_max_w"],
         "fan_rpm": power["fan_rpm"],
         "fan_pwm": power["fan_pwm"],
         "sclk_hwmon_mhz": clocks["sclk_hwmon_mhz"],
@@ -2404,7 +2436,35 @@ def _arquivo_do_manifest(raiz, nome):
     return atual
 
 
-def conferir_pacote_laudo(origem):
+EVIDENCIAS_FIXAS = {
+    "laudo.json", "laudo.html", "telemetria.csv", "publico/laudo-vitrine.html",
+    "publico/manifest.json", "estresse-3d.log", "estresse-vram.log",
+    "identidade-vulkan.txt", "evidencia-10-11.json",
+}
+
+
+def evidencia_permitida(nome):
+    return nome in EVIDENCIAS_FIXAS or bool(re.fullmatch(
+        r"(?:publico/)?fotos/(?:frente|verso|serial|caixa|nota)\.(?:jpg|jpeg|png)", nome or ""))
+
+
+def empacotar_laudo(origem, destino, nome):
+    """Lista fechada de evidências: nunca inclui a área de trabalho da carga."""
+    raiz, digest = conferir_pacote_laudo(origem, permitir_trabalho=True)
+    man = json.loads(seg.ler_regular(os.path.join(raiz, "manifest.json")))
+    nomes = [item["nome"] for item in man["arquivos"]] + ["manifest.json", "conferencia.txt"]
+    with tarfile.open(destino, "w:gz") as tar:
+        for relativo in nomes:
+            caminho = _arquivo_do_manifest(raiz, relativo)
+            if seg.arquivo_regular(caminho):
+                tar.add(caminho, arcname=nome + "/" + relativo, recursive=False)
+    with tempfile.TemporaryDirectory(prefix="laudo-validar-") as tmp:
+        with tarfile.open(destino, "r:gz") as tar:
+            _extrair_tar_seguro(tar, tmp)
+        exigir_codigo(_achar_raiz_laudo(tmp), codigo_de_digest(digest))
+
+
+def conferir_pacote_laudo(origem, permitir_trabalho=False):
     """Confere cada arquivo listado no manifest. Não grava nada."""
     try:
         raiz = seg.caminho_sem_link(os.path.abspath(origem))
@@ -2428,6 +2488,8 @@ def conferir_pacote_laudo(origem):
         if not isinstance(item, dict):
             raise SystemExit("O manifest original tem um item inválido.")
         nome = item.get("nome")
+        if not evidencia_permitida(nome):
+            raise SystemExit("O manifest lista um membro não permitido: " + str(nome))
         caminho = _arquivo_do_manifest(raiz, nome)
         esperado = item.get("sha256")
         if not isinstance(esperado, str) or not re.fullmatch(r"[0-9a-f]{64}", esperado):
@@ -2444,6 +2506,16 @@ def conferir_pacote_laudo(origem):
     for obrigatorio in ("laudo.json", "telemetria.csv"):
         if obrigatorio not in vistos:
             raise SystemExit("O manifest original não inclui " + obrigatorio)
+    if not permitir_trabalho:
+        permitidos = vistos | {"manifest.json", "conferencia.txt"}
+        diretorios = {os.path.dirname(nome) for nome in permitidos}
+        diretorios |= {os.path.dirname(nome) for nome in diretorios}
+        for pasta, dirs, arquivos_locais in os.walk(raiz, followlinks=False):
+            for nome in dirs + arquivos_locais:
+                caminho = os.path.join(pasta, nome)
+                relativo = os.path.relpath(caminho, raiz).replace(os.sep, "/")
+                if os.path.islink(caminho) or relativo not in permitidos | diretorios:
+                    raise SystemExit("O pacote contém membro extra: " + relativo)
     return raiz, hashlib.sha256(bruto).hexdigest()
 
 
@@ -2460,13 +2532,14 @@ def exigir_codigo(raiz, codigo_informado):
             texto = seg.ler_regular(caminho).decode("utf-8")
         except (OSError, UnicodeDecodeError) as exc:
             raise SystemExit("Não consegui ler conferencia.txt.") from exc
-        gravado = None
+        campos = {}
         for linha in texto.splitlines():
-            if linha.startswith("sha256_manifest="):
-                gravado = linha.split("=", 1)[1].strip().lower()
-                break
-        if gravado != digest:
-            raise SystemExit("O SHA-256 gravado no pacote não bate com o manifest.json.")
+            chave, sep, valor = linha.partition("=")
+            if not sep or chave in campos:
+                raise SystemExit("conferencia.txt corrompido.")
+            campos[chave] = valor
+        if campos.get("sha256_manifest") != digest or campos.get("codigo") != esperado:
+            raise SystemExit("conferencia.txt corrompido: SHA-256 ou código não bate com o manifest.json.")
     if informado != esperado:
         raise SystemExit("O código de conferência não bate com este pacote.")
     return digest, esperado
@@ -2492,7 +2565,11 @@ def _extrair_tar_seguro(tar, destino):
     if not membros or len(membros) > LIMITE_MEMBROS:
         raise SystemExit("O pacote não tem a forma de um laudo.")
     total = 0
+    vistos = set()
     for membro in membros:
+        if membro.name in vistos:
+            raise SystemExit("O pacote repete um membro.")
+        vistos.add(membro.name)
         if seg.membro_tar_recusado(membro.name, membro.issym(), membro.islnk()):
             raise SystemExit("O pacote tem um caminho recusado.")
         if not (membro.isdir() or membro.isreg()):
@@ -2545,7 +2622,13 @@ def abrir_pacote(origem):
             handle.seek(0)
             with tarfile.open(fileobj=handle, mode="r:gz") as tar:
                 _extrair_tar_seguro(tar, temporario)
-        return PacoteAberto(_achar_raiz_laudo(temporario), temporario)
+        raiz = _achar_raiz_laudo(temporario)
+        for pasta, dirs, arquivos in os.walk(temporario):
+            for nome in dirs + arquivos:
+                caminho = os.path.join(pasta, nome)
+                if not (_dentro_da_pasta(caminho, raiz) or _dentro_da_pasta(raiz, caminho)):
+                    raise SystemExit("O pacote contém membro fora da pasta do laudo.")
+        return PacoteAberto(raiz, temporario)
     except BaseException:
         shutil.rmtree(temporario, ignore_errors=True)
         raise
@@ -2590,7 +2673,7 @@ def amostras_do_csv(data):
     if not leitor.fieldnames:
         raise SystemExit("telemetria.csv sem cabeçalho.")
     # Pacotes anteriores não tinham as duas medições de intensidade.
-    opcionais = ("power_cap_w", "gpu_busy_percent")
+    opcionais = ("power_cap_w", "power_cap_default_w", "power_cap_max_w", "gpu_busy_percent")
     faltam = [
         coluna for coluna in CSV_FIELDS
         if coluna not in leitor.fieldnames and coluna not in opcionais
@@ -2650,13 +2733,12 @@ def _relatorio_com_fotos(laudo, fotos, amostras, digest_manifest):
 
 def anexar_fotos(origem, pasta_fotos, saida, codigo=None):
     """Monta uma pasta nova com as fotos. Não mede de novo e não altera a origem."""
+    if not codigo:
+        raise SystemExit("--anexar-fotos exige --codigo anotado fora da máquina da medição.")
     aberto = abrir_pacote(origem)
     try:
-        if codigo:
-            digest_manifest, _codigo = exigir_codigo(aberto.raiz, codigo)
-            raiz = aberto.raiz
-        else:
-            raiz, digest_manifest = conferir_pacote_laudo(aberto.raiz)
+        digest_manifest, _codigo = exigir_codigo(aberto.raiz, codigo)
+        raiz = aberto.raiz
         try:
             laudo = json.loads(seg.ler_regular(os.path.join(raiz, "laudo.json")).decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
@@ -2682,7 +2764,12 @@ def anexar_fotos(origem, pasta_fotos, saida, codigo=None):
         aberto.fechar()
 
 
+def _interromper_sinal(_sinal, _quadro):
+    raise KeyboardInterrupt("medição interrompida")
+
+
 def main(argv):
+    signal.signal(signal.SIGTERM, _interromper_sinal)
     _stdout_utf8()
     parser = argparse.ArgumentParser(description="Gera o laudo MekLaudo de uma GPU AMD no Linux.")
     parser.add_argument("--bdf", help="BDF completo da AMD quando houver mais de uma placa")

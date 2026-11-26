@@ -19,6 +19,7 @@ LEITURAS_CORTE = 5
 PRAZO_CORTE_S = 5.0
 COBERTURA_MIN = 0.90
 JANELA_MIN = 0.90
+DURACAO_MIN_S = 900.0
 JANELA_PROGRESSO_S = 60.0
 
 MEMTEST_VERSAO = "v0.5.0"
@@ -84,11 +85,13 @@ def aplicar_leitura(estado, junction, agora, limite=LIMITE_JUNCTION):
 
 
 def janela_valida(pedida_s, sob_carga_s, cobertura):
-    if not isinstance(pedida_s, (int, float)) or pedida_s <= 0:
+    if not isinstance(pedida_s, (int, float)) or pedida_s < DURACAO_MIN_S:
         return False
     if not isinstance(sob_carga_s, (int, float)) or not isinstance(cobertura, (int, float)):
         return False
-    return sob_carga_s >= JANELA_MIN * pedida_s and cobertura >= COBERTURA_MIN
+    return (numero_finito(sob_carga_s) and numero_finito(cobertura)
+            and sob_carga_s >= JANELA_MIN * max(pedida_s, DURACAO_MIN_S)
+            and cobertura >= COBERTURA_MIN)
 
 
 def cobertura_sensores(amostras):
@@ -114,6 +117,8 @@ def plano_encerramento(quantidade, sinal="INT"):
 
 
 def _enviar(grupo, fase):
+    if grupo.proc.poll() is None:
+        grupo.sinais_supervisor = getattr(grupo, "sinais_supervisor", []) + [{"INT": 2, "TERM": 15, "KILL": 9}[fase]]
     if os.name != "nt" and getattr(grupo, "pgid", None) is not None:
         sinais = {"INT": signal.SIGINT, "TERM": signal.SIGTERM, "KILL": signal.SIGKILL}
         try:
@@ -355,7 +360,7 @@ def fracao_avanco(marcas, pedida_s, janela_s=JANELA_PROGRESSO_S):
     return ok / len(limites)
 
 
-def classificar_janela_3d(pedida_s, vivo_s, progresso, codigo, reset_gpu=False):
+def classificar_janela_3d(pedida_s, vivo_s, progresso, codigo, reset_gpu=False, sinais_supervisor=()):
     """A ferramenta 3D tem de viver e avançar em cada janela de 60 s, por 90% do tempo.
     Um único avanço não valida. Parou de progredir: inconclusivo. Sem avanço nenhum,
     ainda viva: travamento, reprovado. GPU reset reprova."""
@@ -368,7 +373,11 @@ def classificar_janela_3d(pedida_s, vivo_s, progresso, codigo, reset_gpu=False):
         return "reprovado"
     if vivo_s < JANELA_MIN * pedida_s or fracao + 1e-12 < JANELA_MIN:
         return "inconclusivo"
-    if codigo not in (0, -2, 130, -15, -9):
+    if pedida_s < DURACAO_MIN_S:
+        return "inconclusivo"
+    if not isinstance(codigo, int) or isinstance(codigo, bool):
+        return "inconclusivo"
+    if codigo != 0 and not ((-codigo if codigo < 0 else 2 if codigo == 130 else None) in sinais_supervisor):
         return "inconclusivo"
     return "sustentou"
 
@@ -384,6 +393,7 @@ def vigiar(
     religar_3d=None,
     vida_min_religar=5.0,
     limite_junction=LIMITE_JUNCTION,
+    validar_rodada=None,
 ):
     """Se a ferramenta 3D sair antes do prazo, religar_3d pode subir outra.
 
@@ -402,6 +412,20 @@ def vigiar(
     ultimo = inicio
     nasceu = inicio
     relancamentos = 0
+    rodadas = []
+    registrados = set()
+    falha_3d = False
+
+    def registrar(grupo, fim):
+        codigo = grupo.proc.poll()
+        normal = codigo == 0 and validar_rodada is not None and validar_rodada(grupo)
+        sinal = -codigo if isinstance(codigo, int) and codigo < 0 else 2 if codigo == 130 else None
+        supervisionado = sinal is not None and sinal in getattr(grupo, "sinais_supervisor", ())
+        causa = "normal com Score" if normal else "supervisor" if supervisionado else "inesperada"
+        rodadas.append({"inicio_s": nasceu - inicio, "fim_s": fim - inicio, "codigo": codigo, "causa": causa})
+        registrados.add(id(grupo))
+        return normal or supervisionado
+
     try:
         while True:
             agora = time.monotonic()
@@ -446,6 +470,10 @@ def vigiar(
                 break
             referencia = grupo_3d if grupo_3d is not None else None
             if referencia is not None and not grupo_vivo(referencia) and (agora - inicio) > 3:
+                normal = registrar(referencia, agora)
+                if not normal or referencia.proc.poll() != 0:
+                    falha_3d = True
+                    break
                 novo = None
                 if (
                     religar_3d is not None
@@ -478,6 +506,10 @@ def vigiar(
             time.sleep(min(intervalo, falta))
     finally:
         encerrar_grupos(grupos)
+    if grupo_3d is not None and id(grupo_3d) not in registrados:
+        falha_3d |= not registrar(grupo_3d, time.monotonic())
+    estado["rodadas_3d"] = rodadas
+    estado["falha_3d"] = falha_3d
     estado["sob_3d"] = sob_3d
     estado["sob_vram"] = sob_vram
     estado["marcas_3d"] = marcas
@@ -699,6 +731,7 @@ def nomes_vulkan_confirmados(texto, bdf, device_id):
     except ValueError:
         return []
     nomes = []
+    todos_nomes = re.findall(r"(?m)^\s*deviceName\s*=\s*(.+)$", texto or "")
     for bloco in (texto or "").split("VkPhysicalDeviceProperties:")[1:]:
         def campo(nome):
             hit = re.search(r"(?m)^\s*" + nome + r"\s*=\s*(.+)$", bloco)
@@ -710,7 +743,7 @@ def nomes_vulkan_confirmados(texto, bdf, device_id):
                     nomes.append(campo("deviceName"))
         except (ValueError, TypeError):
             continue
-    return nomes
+    return [nome for nome in nomes if todos_nomes.count(nome) == 1]
 
 
 def render_confirma_placa(log_text, bdf, device_id=None, nomes_vulkan=()):

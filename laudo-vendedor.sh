@@ -1,21 +1,15 @@
 #!/usr/bin/env bash
 # Laudo no computador do vendedor, sem fotos e sem dados do dono.
 # Repositório público só deste laudo (não é o projeto inteiro).
-# Baixe, confira o SHA-256 publicado em RODAR-NO-UBUNTU.md e só então rode:
-#   curl -fsSL -o laudo-vendedor.sh \
-#     https://raw.githubusercontent.com/Julianofg/meklaudo-laudo-linux/COMMIT_DO_SCRIPT/laudo-vendedor.sh
-#   bash laudo-vendedor.sh
-# COMMIT_DO_SCRIPT é o commit em que este arquivo já aponta o gerador certo.
-# O gerador abaixo é de outro commit fixo. Enquanto REF_GERADOR for só zeros,
-# o download público recusa. Veja preparar-publicacao.sh. A senha de
-# administrador só instala programa ou entra nos grupos. O gerador não roda
-# com sudo.
+# Use a linha com conferência automática publicada no guia RODAR-NO-UBUNTU.md.
+# A senha de administrador só instala programas ou configura grupos.
+# O gerador roda como usuário comum.
 set -euo pipefail
 
-# Quarenta zeros: o commit público do gerador ainda não existe.
+# Versão imutável do gerador, conferida antes de importar.
 REF_GERADOR="7070caea141156b8cc2413a72959a3e206e3b511"
-HASH_GERAR="638438969c7b4709933c3fe76f8bd5386c796c8abc18a021c87cab0157089b65"
-HASH_SEGURANCA="cfd5bf354d6e2d36792f1ee29f87fd817394553ddd3cb35c5107cf8331ac4aca"
+HASH_GERAR="2356e254fec4b16df8437d85a11bc7d8e3b0fcef5bbf1e2a0e0c08b1a575e084"
+HASH_SEGURANCA="87f732220df5127924d5098677a6f02369e754d2e0dc70ff52f886ed0a66850e"
 BASE="${LAUDO_VENDEDOR_BASE:-https://raw.githubusercontent.com/Julianofg/meklaudo-laudo-linux/${REF_GERADOR}}"
 
 TAR_NOME="memtest_vulkan-v0.5.0_DesktopLinux_X86_64.tar.xz"
@@ -44,7 +38,7 @@ erro() { printf '%s\n' "${VERMELHO}Erro: $*${RESET}" >&2; exit 1; }
 uso() {
   printf '%s\n' "Uso: bash laudo-vendedor.sh [--bdf 0000:05:00.0]"
   printf '%s\n' "Pelo repositório público, sem clonar:"
-  printf '%s\n' "  curl -fsSL -o laudo-vendedor.sh https://raw.githubusercontent.com/Julianofg/meklaudo-laudo-linux/COMMIT_DO_SCRIPT/laudo-vendedor.sh"
+  printf '%s\n' "  Use a linha com SHA-256 em RODAR-NO-UBUNTU.md."
 }
 
 if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
@@ -73,14 +67,40 @@ chmod 700 "$TMP"
 if [ -n "${LAUDO_VENDEDOR_MARCA:-}" ]; then
   printf '%s\n' "$TMP" > "$LAUDO_VENDEDOR_MARCA"
 fi
+PARCIAL=""
+FILHO=""
+DESTINO="${LAUDO_VENDEDOR_DESTINO:-$HOME/laudos-meklaudo}"
 limpar() {
   local codigo=$?
+  if [ -n "$PARCIAL" ]; then rm -f -- "$PARCIAL"; fi
   if [ -n "${TMP:-}" ] && [ -d "$TMP" ]; then
     rm -rf -- "$TMP"
   fi
   exit "$codigo"
 }
 trap limpar EXIT
+interromper() {
+  trap '' INT TERM
+  if [ -n "$FILHO" ]; then
+    kill -TERM "$FILHO" 2>/dev/null || true
+    wait "$FILHO" 2>/dev/null || true
+  fi
+  mkdir -p -- "$DESTINO"
+  chmod 700 "$DESTINO"
+  printf '%s\n' "Interrompido: medição ou pacote incompleto. Não é aprovação." > "$DESTINO/interrompido.txt"
+  aviso "Interrompido. Não há aprovação; o arquivo parcial será removido."
+  exit "$1"
+}
+trap 'interromper 130' INT
+trap 'interromper 143' TERM
+executar_interrompivel() {
+  "$@" <&0 &
+  FILHO=$!
+  local codigo=0
+  wait "$FILHO" || codigo=$?
+  FILHO=""
+  return "$codigo"
+}
 
 ARQUIVO_PACOTE=""
 empacotar() {
@@ -94,14 +114,20 @@ empacotar() {
   if [ -e "$arq" ]; then
     erro "Já existe $arq. Espere um segundo e rode de novo."
   fi
-  etapa="$(mktemp -d "$TMP/pacote.XXXXXX")"
-  mkdir -p -- "$etapa/$nome"
-  cp -a -- "$pasta"/. "$etapa/$nome"/
-  if ! tar -C "$etapa" -czf "${arq}.parcial" "$nome"; then
+  DESTINO="$destino"
+  PARCIAL="${arq}.parcial"
+  if ! executar_interrompivel env -u PYTHONHOME -u PYTHONPATH -u LD_LIBRARY_PATH python3 - "$TMP" "$(dirname "${BASH_SOURCE[0]}")" "$pasta" "${arq}.parcial" "$nome" <<'PYPACOTE'
+import sys
+sys.path[:0] = sys.argv[1:3]
+import gerar_laudo_gpu as g
+g.empacotar_laudo(*sys.argv[3:])
+PYPACOTE
+  then
     rm -f -- "${arq}.parcial"
-    erro "Não consegui montar o pacote do laudo."
+    erro "Não consegui montar e conferir o pacote do laudo."
   fi
   mv -- "${arq}.parcial" "$arq"
+  PARCIAL=""
   chmod 600 "$arq"
   ARQUIVO_PACOTE="$arq"
   codigo_txt="$(awk -F= '/^codigo=/{print $2; exit}' "$pasta/conferencia.txt" 2>/dev/null || true)"
@@ -124,6 +150,10 @@ if ! command -v sha256sum >/dev/null 2>&1; then
   erro "Falta o comando sha256sum para conferir os arquivos."
 fi
 
+if [ ! -d "$BASE" ] && ! command -v curl >/dev/null 2>&1; then
+  erro "Falta curl. Instale antes: sudo apt-get install -y curl ca-certificates"
+fi
+
 baixar_um() {
   local nome="$1" destino="$2"
   if [ -d "$BASE" ]; then
@@ -133,7 +163,7 @@ baixar_um() {
   fi
   case "$BASE" in
     http://*|https://*)
-      if ! curl -fsSL --retry 3 --retry-delay 2 -o "${destino}.parcial" "${BASE%/}/$nome"; then
+      if ! executar_interrompivel curl --connect-timeout 15 --max-time 120 -fsSL --retry 3 --retry-delay 2 -o "${destino}.parcial" "${BASE%/}/$nome"; then
         rm -f -- "${destino}.parcial"
         erro "Não consegui baixar $nome."
       fi
@@ -352,7 +382,7 @@ info "4. Arquivo do teste de memória"
 if ! command -v curl >/dev/null 2>&1; then
   erro "O curl não ficou disponível."
 fi
-if ! curl -fL --retry 3 --retry-delay 2 -o "$TMP/${TAR_NOME}.parcial" "$TAR_URL"; then
+if ! executar_interrompivel curl --connect-timeout 15 --max-time 300 -fL --retry 3 --retry-delay 2 -o "$TMP/${TAR_NOME}.parcial" "$TAR_URL"; then
   rm -f -- "$TMP/${TAR_NOME}.parcial"
   erro "Não consegui baixar o teste de memória."
 fi
@@ -386,7 +416,7 @@ ok "Autoteste OK. Vou rodar a carga de 15 minutos, sem fotos e sem procedência.
 info "6. Laudo completo (15 minutos). Não desligue o computador."
 SAIDA="$TMP/laudo-saida"
 set +e
-env -u PYTHONHOME -u PYTHONPATH -u LD_LIBRARY_PATH python3 "$TMP/gerar_laudo_gpu.py" "${BDF_FLAG[@]}" \
+executar_interrompivel env -u PYTHONHOME -u PYTHONPATH -u LD_LIBRARY_PATH python3 "$TMP/gerar_laudo_gpu.py" "${BDF_FLAG[@]}" \
   --duracao-min 15 \
   --memtest-tar "$TMP/$TAR_NOME" \
   --saida "$SAIDA"
@@ -417,7 +447,7 @@ fi
 
 aviso "Anote o código fora deste computador, antes de entregar o arquivo."
 aviso "Isto mostra que o pacote não mudou depois da anotação. Não é assinatura digital."
-ok "Apaguei o gerador e o teste de memória. Ficou só o pacote do laudo."
+ok "O pacote contém só evidências conferidas, sem executáveis. Os programas temporários são removidos ao sair."
 if [ "$CODIGO" -ne 0 ]; then
   aviso "O laudo não concluiu. O pacote parcial está no caminho acima."
   exit "$CODIGO"

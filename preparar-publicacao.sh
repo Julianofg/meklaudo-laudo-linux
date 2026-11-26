@@ -68,6 +68,13 @@ novo, n = re.subn(
 if n != 1:
     raise SystemExit("Não achei o bloco do SHA-256 de laudo-vendedor.sh no guia.")
 pathlib.Path(caminho).write_text(novo, encoding="utf-8")
+for nome in ("RODAR-NO-UBUNTU.md", "README.md"):
+    arq = pathlib.Path(caminho).parent / nome
+    texto = arq.read_text(encoding="utf-8")
+    texto, n = re.subn(r"echo '[0-9a-f]{64}  laudo-vendedor.sh'", "echo '" + digest + "  laudo-vendedor.sh'", texto)
+    if n != 1:
+        raise SystemExit("Não achei a conferência automática em " + nome)
+    arq.write_text(texto, encoding="utf-8")
 PY
 
 printf '%s\n' "REF_GERADOR=$COMMIT"

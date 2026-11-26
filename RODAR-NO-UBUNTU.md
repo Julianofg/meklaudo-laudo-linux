@@ -6,26 +6,23 @@ Isto é para um Ubuntu 24.04, com desktop X11/Wayland ou sem tela, e uma AMD no 
 
 Quem vende a placa roda o laudo no computador dele, sem fotos e sem os dados do dono. Não precisa clonar o projeto. O comando baixa o gerador do repositório público `Julianofg/meklaudo-laudo-linux` (só o laudo Linux), num commit fixo, e confere o SHA-256 de cada arquivo antes de rodar.
 
-Esse commit público ainda não existe. `REF_GERADOR` no script está com quarenta zeros de propósito. Depois de publicar o repositório, rode `bash preparar-publicacao.sh <commit-do-gerador>` neste diretório. O script grava esse commit, os SHA-256 de `gerar_laudo_gpu.py` e `laudo_seguranca.py`, e o SHA-256 de `laudo-vendedor.sh` neste guia. Faça outro commit com isso e use o hash desse segundo commit no lugar de `COMMIT_DO_SCRIPT` na URL abaixo. Não publique o projeto inteiro.
-
 ```sh
 curl -fsSL -o laudo-vendedor.sh \
   https://raw.githubusercontent.com/Julianofg/meklaudo-laudo-linux/257ad8b5ac3687e572390f12c15d9d0771004bd9/laudo-vendedor.sh
-sha256sum laudo-vendedor.sh
-bash laudo-vendedor.sh
+echo '99e2d93d21e97514f9f46d1924cf8e3cfdee0db9ff46fd12037133ef6df3e68d  laudo-vendedor.sh' | sha256sum -c - && bash laudo-vendedor.sh
 ```
 
 O SHA-256 desse arquivo é:
 
 ```text
-82264458a49f013685e5c0e513cae7d88fcd1412173ec4a0757e988a5b3c180d
+99e2d93d21e97514f9f46d1924cf8e3cfdee0db9ff46fd12037133ef6df3e68d
 ```
 
 Se houver mais de uma AMD, baixe o arquivo e rode `bash laudo-vendedor.sh --bdf 0000:05:00.0`.
 
 A senha de administrador, se faltar programa ou grupo, aparece numa caixa (pkexec, ou sudo com zenity/kdialog) ou no terminal. O gerador não roda com sudo. O comando não aceita nem remove repositório do apt. Não há foto nem procedência: o que não foi declarado sai como «não informado».
 
-No fim fica um único arquivo, `~/laudos-meklaudo/laudo-<data>-<bdf>.tar.gz`, com a pasta do laudo inteira. O gerador baixado e o teste de memória são apagados. O código em letras grandes é o mesmo da seção 10. Anote-o fora desse computador e mande só o arquivo.
+No fim fica um único arquivo, `~/laudos-meklaudo/laudo-<data>-<bdf>.tar.gz`, com apenas as evidências listadas e conferidas. Executáveis de trabalho ficam fora; os temporários são removidos ao sair. Interrupções deixam aviso `interrompido.txt`, sem aprovação, e removem o pacote parcial. O código em letras grandes é o mesmo da seção 10. Anote-o fora desse computador e mande só o arquivo.
 
 O caminho com o repositório clonado continua sendo um comando na pasta deste arquivo:
 
@@ -50,7 +47,7 @@ O gerador também aceita `--bdf`. NVIDIA e Intel ainda não são suportadas. O n
 
 Esse segundo comando refaz a conferência e, se passar, roda a carga de 15 minutos. A senha de administrador só aparece para instalar programa ou entrar nos grupos. O gerador não roda com sudo.
 
-Rode o gerador como usuário normal. Ele recusa root. O `sudo` abaixo só instala pacote e, se o journal do kernel não for legível, o próprio script tenta `sudo -n journalctl` numa etapa separada. O resto deste arquivo é o detalhe, se precisar olhar por dentro.
+Rode o gerador como usuário normal. Ele recusa root. O gerador não usa sudo. Se o journal do kernel não for legível pelo usuário, o log fica inconclusivo. O resto deste arquivo é o detalhe, se precisar olhar por dentro.
 
 ## 1. Fotos e o que você declara
 
@@ -60,9 +57,9 @@ Pasta `~/fotos-rx6600`, com estes nomes se os arquivos existirem: `frente.jpg`, 
 
 ```json
 {
-  "data_compra": "01/2020",
+  "data_compra": null,
   "loja": null,
-  "preco_pago_brl": 1000,
+  "preco_pago_brl": null,
   "nota_fiscal_presente": true,
   "nota_fiscal_arquivo": null,
   "caixa_presente": true,
@@ -79,7 +76,7 @@ A vitrine pública só leva três respostas (nota presente, caixa, mineração) 
 
 ## 2. Trazer o código
 
-Instale `git` e `curl` antes de clonar. Este repositório é só o laudo Linux (`Julianofg/meklaudo-laudo-linux`). Quem só vai medir a placa no computador do vendedor não clona: use o comando da seção acima.
+Instale `git` e `curl` antes de clonar. Este repositório contém só o laudo Linux.
 
 ```sh
 sudo apt-get update
@@ -108,7 +105,7 @@ vkmark --help | grep -i headless || true
 grep . /sys/class/drm/card*-*/status
 ```
 
-`journalctl` tem de responder sem senha. Se falhar, o gerador tenta uma vez `sudo -n journalctl` e, se isso também falhar, não trata log vazio como “zero incidente”. O `grep` do headless e o estado do conector são só conferência: não bloqueiam `glmark2-drm` nem `vkmark` com KMS.
+`journalctl` tem de responder sem senha. Se falhar, o laudo fica inconclusivo; não há tentativa com sudo e log vazio não vira “zero incidente”. O `grep` do headless e o estado do conector são só conferência: não bloqueiam `glmark2-drm` nem `vkmark` com KMS.
 
 ## 4. memtest_vulkan v0.5.0
 
@@ -148,7 +145,7 @@ A pré-checagem lista cada item que falta e sai com código 2 antes de abrir qua
 
 Com o desktop ligado a ordem é `vkmark --winsys xcb` (ou wayland) e, se existir, `glmark2-x11`. Sem servidor gráfico a ordem é o plugin headless, se estiver instalado, depois `glmark2-drm` e `vkmark --winsys kms`. As cenas do vkmark duram no máximo 15 s (menos em provas curtas), e as do glmark2 duram 30 s; repetem-se para cobrir a janela. O memtest só começa depois que o renderizador confirma a AMD selecionada. Se a carga 3D cai, ele é interrompido e um PASS de janela curta não aprova a VRAM. O código 72, sozinho, é a saída limpa do Ctrl+C dessa ferramenta (assinatura 64 mais o handler gracioso). A ferramenta 3D tem de seguir viva e o registro precisa avançar de novo em cada janela de 60 s, ao longo de pelo menos 90% do tempo, com código de saída conferido. Um único avanço no log não valida a carga. Se ela parar de progredir, o veredito fica inconclusivo. Se ela ficar viva sem nenhum avanço, ou se o kernel registrar GPU reset / ring timeout da amdgpu, fica reprovado. O tempo em que só o teste de memória continua não conta como janela 3D.
 
-Além do progresso, a avaliação térmica exige ocupação da GPU ≥90% e potência ≥90% do teto lido no sysfs em ≥90% das amostras. É um critério conservador deste laudo, não uma especificação do fabricante. Carga leve ou medição ausente deixa as temperaturas inconclusivas, mesmo que estejam baixas. Ocupação, potência, teto, temperaturas, ventoinha e clock ficam no CSV. Ventoinha parada, sozinha, não comprova defeito nem carga suficiente.
+Além do progresso, a avaliação térmica exige ocupação da GPU ≥90% e potência ≥90% do teto congelado no início da medição em ≥90% das amostras. É um critério conservador deste laudo, não uma especificação do fabricante. Carga leve ou medição ausente deixa as temperaturas inconclusivas, mesmo que estejam baixas. Ocupação, potência, teto, temperaturas, ventoinha e clock ficam no CSV. Ventoinha parada, sozinha, não comprova defeito nem carga suficiente.
 
 A saída padrão é uma pasta nova em `~/laudos-meklaudo/<data-hora>/`, com permissão 0700. Não use uma pasta que já existe.
 
@@ -162,7 +159,7 @@ python3 gerar_laudo_gpu.py \
 
 Acrescente `--proveniencia "$HOME/proveniencia.json"` só quando esse arquivo existir e você tiver escrito o que ele diz. Sem o arquivo, a procedência fica «não informado».
 
-`--sem-estresse` só lê o que der e o veredito fica inconclusivo. Este repositório não traz a evidência antiga nem a pasta `exemplo/`.
+`--sem-estresse` só lê o que der e o veredito fica inconclusivo. A prévia histórica não é distribuída neste repositório.
 
 ## 7. Onde sai o laudo
 
@@ -181,18 +178,18 @@ O card de 1080×1350 está no final do HTML.
 
 ## 8. Como ler o veredito
 
-- **aprovado** — placa confirmada, ferramenta 3D viva e avançando em cada janela de 60 s por pelo menos 90% do tempo, sensores cobrindo 90%, delta até 18 °C, junction até o teto registrado (no máximo 92 °C), VRAM sem erros nessa placa, log do kernel sem ring timeout nem GPU reset
+- **aprovado** — pelo menos 900 s pedidos e 810 s efetivos (também ≥90% da duração pedida), placa confirmada, ferramenta 3D viva e avançando em cada janela de 60 s por pelo menos 90% do tempo, sensores cobrindo 90%, delta até 18 °C, junction até o teto registrado (no máximo 92 °C), VRAM sem erros nessa placa, log do kernel sem ring timeout nem GPU reset
 - **atenção** — delta de 19 a 25 °C, ou junction acima do teto de aprovação e abaixo do teto de corte registrados, com o resto aprovado
 - **reprovado** — delta acima de 25 °C, junction no teto de corte registrado (no máximo 105 °C), erro de VRAM na placa certa, ring timeout ou GPU reset, travamento sem avanço, ou o corte de segurança
 - **inconclusivo** — faltou medição, a janela ficou curta, o desenho parou de progredir, o teste caiu em llvmpipe, ou o log do kernel não foi lido por inteiro. Não é aprovação
 
 Os limites são registrados em `stress.limites` no JSON e com a origem no HTML:
 
-- Potência: `power1_cap` do hwmon amdgpu da placa selecionada, em watts. Ausente ou inválido fica não disponível e não aprova carga térmica.
+- Potência: registra `power1_cap`, `power1_cap_default` e `power1_cap_max` do hwmon, em watts, e o estado do teto. O critério congela o cap inicial. Teto reduzido, modificado durante a carga ou sem referência padrão confiável não aprova a térmica; o máximo não substitui o padrão ausente.
 - Junction: lê `temp2_crit` e `temp2_emergency` quando existem e usa o menor. A aprovação mantém no máximo 92 °C e o corte no máximo 105 °C; um limite menor do hardware torna ambos mais rigorosos. Sem esses arquivos, mantém 92/105 °C e registra o fallback conservador. Isso preserva os critérios da RX 6600.
 - Delta: até 18 °C; ocupação ≥90%, potência ≥90% do teto em ≥90% das amostras, cobertura e janela ≥90%, VRAM PASSed sem erros e kernel sem timeout/reset continuam exigidos.
 
-O nome Vulkan do renderizador só confirma a placa se `vulkaninfo` o ligar a vendor, device e BDF completos. A consulta fica em `identidade-vulkan.txt`. llvmpipe continua inconclusivo. O memtest precisa imprimir o device id e bus/device corretos; como a versão atual não informa domínio/função, BDF com domínio ou função diferente de zero fica inconclusivo, sem identidade inventada.
+O nome Vulkan só confirma a placa se for único e `vulkaninfo`, consultado no mesmo ambiente da carga com seleção por BDF, o ligar a vendor, device e BDF completos. Nomes duplicados exigem identidade física explícita no registro; sem ela, o laudo é inconclusivo. A consulta fica em `identidade-vulkan.txt`. llvmpipe continua inconclusivo. O memtest precisa imprimir o device id e bus/device corretos; como a versão atual não informa domínio/função, BDF com domínio ou função diferente de zero fica inconclusivo, sem identidade inventada.
 
 Um sensor que não existe aparece como **não disponível**. Não trate isso como zero. As horas projetadas do computador não entram no veredito: não são um contador da placa.
 
@@ -210,7 +207,7 @@ python3 gerar_laudo_gpu.py \
   --saida ~/laudos-meklaudo/PASTA-NOVA-COM-FOTOS
 ```
 
-`--anexar-fotos` também aceita o `tar.gz` que o vendedor envia, no lugar da pasta. `--codigo` é o código anotado na hora da medição. Se ele não bater, o comando para e não cria a pasta nova. Sem `--codigo`, as fotos ainda entram, mas nada confere a anotação.
+`--anexar-fotos` também aceita o `tar.gz` que o vendedor envia, no lugar da pasta. `--codigo` é o código anotado na hora da medição. Se ele não bater, o comando para e não cria a pasta nova. Sem `--codigo`, o comando recusa a anexação. `conferencia.txt` corrompido e arquivos extras também são recusados.
 
 O comando lê `manifest.json` da pasta do vendedor e confere o SHA-256 de cada arquivo listado. Se algum não bater, ele para e não cria a pasta nova. A pasta do vendedor não é alterada.
 
@@ -233,3 +230,13 @@ python3 gerar_laudo_gpu.py \
 No lugar do `tar.gz` pode ir a pasta descompactada. O comando confere o SHA-256 de cada arquivo listado no manifest e se o código é o daquele manifest. Se `conferencia.txt` estiver presente, o SHA-256 gravado nele também tem de ser o do manifest.
 
 Isso mostra que o pacote não mudou depois que o código foi anotado. Não é assinatura digital: não diz quem rodou a medição, e quem teve o arquivo nas mãos pode montar outro pacote, com outro código.
+
+Aprovação exige uma prova de pelo menos 15 minutos pedidos. Provas curtas são inconclusivas também no card e na vitrine. Cada rodada 3D registra o código e a causa da saída; só conclusão normal com Score permite relançamento. Sinal externo ou saída inesperada impede aprovação.
+
+O código prova que o pacote não mudou depois de anotado, mas não prova que o vendedor não manipulou dados ou medições antes da anotação. Contra vendedor desonesto, só medição supervisionada. Um código entregue pelo próprio vendedor não autentica a medição.
+
+Fotos podem mostrar serial, etiqueta ou dados pessoais nos pixels, mesmo sem metadados. O dono deve olhar cada imagem antes de publicar.
+
+## Manutenção da publicação (para o mantenedor)
+
+Depois de publicar um commit com os módulos, rode `bash preparar-publicacao.sh <commit-do-gerador>`. Publique o script com os hashes atualizados e fixe a URL de entrada no commit que contém esse script. Confira o download sem login antes de divulgar.

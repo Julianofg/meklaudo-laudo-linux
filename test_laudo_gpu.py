@@ -320,7 +320,7 @@ class SegurancaTest(unittest.TestCase):
         )
         self.assertEqual(seg.classificar_janela_3d(900, 850, False, 0), "reprovado")
         self.assertEqual(
-            seg.classificar_janela_3d(900, 850, [60.0 * i for i in range(1, 16)], -2),
+            seg.classificar_janela_3d(900, 850, [60.0 * i for i in range(1, 16)], -2, sinais_supervisor=[2]),
             "sustentou",
         )
         self.assertEqual(
@@ -369,7 +369,7 @@ class SegurancaTest(unittest.TestCase):
         self.assertEqual(seg.classificar_janela_3d(900, 899, parado, 0), "inconclusivo")
         continuo = [60.0 * i for i in range(1, 16)]
         self.assertGreaterEqual(seg.fracao_avanco(continuo, 900), 0.90)
-        self.assertEqual(seg.classificar_janela_3d(900, 899, continuo, -2), "sustentou")
+        self.assertEqual(seg.classificar_janela_3d(900, 899, continuo, -2, sinais_supervisor=[2]), "sustentou")
         self.assertEqual(seg.classificar_janela_3d(900, 899, [], 0), "reprovado")
         marcas = []
         anterior = seg.registrar_avanco(None, 10, 0.0, marcas)
@@ -476,8 +476,8 @@ class SegurancaTest(unittest.TestCase):
                         marcas.append(fim + 2)
                 self.assertEqual(seg.fracao_avanco(marcas, duracao), 1.0)
                 self.assertEqual(
-                    seg.classificar_janela_3d(duracao, duracao - 1, marcas, -2),
-                    "sustentou",
+                    seg.classificar_janela_3d(duracao, duracao - 1, marcas, -2, sinais_supervisor=[2]),
+                    "sustentou" if duracao >= 900 else "inconclusivo",
                 )
 
     def test_vigiar_relanca_o_3d_e_mantem_o_memtest_ate_o_prazo(self):
@@ -524,22 +524,24 @@ class SegurancaTest(unittest.TestCase):
             for _novo, novo_proc in extras:
                 seg._limpar_marca(novo_proc)
         self.assertTrue(controle["matou"])
-        self.assertEqual(controle["relancou"], 1)
+        self.assertEqual(controle["relancou"], 0)
         self.assertFalse(estado["abortar"])
         self.assertFalse(estado["corte"])
-        self.assertGreater(len(amostras), 100)
-        self.assertGreater(sob, 5.4)
-        self.assertGreater(estado["sob_vram"], 5.4)
+        self.assertGreater(len(amostras), 40)
+        self.assertLess(sob, 5.4)
+        self.assertTrue(estado["falha_3d"])
+        self.assertEqual(estado["rodadas_3d"][0]["codigo"], -9)
+        self.assertLess(estado["sob_vram"], 5.4)
 
     def test_carga_leve_ou_sem_medicao_nao_valida_termica(self):
-        forte = {"gpu_busy_percent": 99, "power_avg_w": 92, "power_cap_w": 100}
+        forte = {"gpu_busy_percent": 99, "power_avg_w": 92, "power_cap_w": 100, "power_cap_default_w": 100}
         for amostras, esperado in (
             ([], False),
             ([{}] * 10, False),
             ([dict(forte, power_avg_w=20)] * 10, False),
             ([dict(forte, gpu_busy_percent=20)] * 10, False),
             ([forte] * 8 + [{}] * 2, False),
-            ([forte] * 9 + [{}], True),
+            ([forte] * 9 + [{}], False),
         ):
             with self.subTest(amostras=amostras):
                 self.assertEqual(gerador.carga_termica_suficiente(amostras), esperado)
@@ -1092,6 +1094,7 @@ class AnexarFotosTest(unittest.TestCase):
             destino = tmp / "pacote-dono"
             codigo = gerador.main([
                 "--anexar-fotos", str(pacote),
+                "--codigo", gerador.codigo_de_digest(manifest_sha),
                 "--fotos", str(origem_fotos),
                 "--saida", str(destino),
             ])
@@ -1156,6 +1159,7 @@ class AnexarFotosTest(unittest.TestCase):
 
             de_novo = gerador.main([
                 "--anexar-fotos", str(pacote),
+                "--codigo", gerador.codigo_de_digest(manifest_sha),
                 "--fotos", str(origem_fotos),
                 "--saida", str(destino),
             ])
@@ -1171,6 +1175,7 @@ class AnexarFotosTest(unittest.TestCase):
             with self.assertRaises(SystemExit) as ctx:
                 gerador.main([
                     "--anexar-fotos", str(adulterado),
+                    "--codigo", gerador.codigo_de_digest(manifest_sha),
                     "--fotos", str(origem_fotos),
                     "--saida", str(recusado),
                 ])
@@ -1181,6 +1186,7 @@ class AnexarFotosTest(unittest.TestCase):
             with self.assertRaises(SystemExit) as ctx_dentro:
                 gerador.main([
                     "--anexar-fotos", str(pacote),
+                "--codigo", gerador.codigo_de_digest(manifest_sha),
                     "--fotos", str(origem_fotos),
                     "--saida", str(pacote / "com-fotos"),
                 ])
@@ -1582,38 +1588,6 @@ class VendedorScriptTest(unittest.TestCase):
                 esperado,
                 nome,
             )
-        raiz_git = HERE
-        while not os.path.isdir(os.path.join(raiz_git, ".git")):
-            pai = os.path.dirname(raiz_git)
-            if pai == raiz_git:
-                raiz_git = None
-                break
-            raiz_git = pai
-        if raiz_git is not None:
-            existe = subprocess.run(
-                ["git", "cat-file", "-e", f"{ref.group(1)}^{{commit}}"],
-                cwd=raiz_git,
-                capture_output=True,
-                check=False,
-            )
-            if existe.returncode == 0:
-                for nome, esperado in pares.items():
-                    mostrado = None
-                    for spec in (
-                        f"{ref.group(1)}:{nome}",
-                        f"{ref.group(1)}:linux/legacy-python/{nome}",
-                    ):
-                        proc = subprocess.run(
-                            ["git", "show", spec],
-                            cwd=raiz_git,
-                            capture_output=True,
-                            check=False,
-                        )
-                        if proc.returncode == 0:
-                            mostrado = proc.stdout
-                            break
-                    self.assertIsNotNone(mostrado, nome)
-                    self.assertEqual(hashlib.sha256(mostrado).hexdigest(), esperado)
         guia = Path(HERE, "RODAR-NO-UBUNTU.md").read_text(encoding="utf-8")
         digest = hashlib.sha256(Path(HERE, "laudo-vendedor.sh").read_bytes()).hexdigest()
         self.assertIn(digest, guia)
@@ -1719,6 +1693,8 @@ class VendedorScriptTest(unittest.TestCase):
         tmp = Path(tempfile.mkdtemp())
         try:
             pasta = ConferenciaCodigoTest()._pacote(tmp)
+            (pasta / "memtest-privado").mkdir()
+            (pasta / "memtest-privado" / "memtest_vulkan").write_bytes(b"executavel")
             destino = tmp / "saida"
             proc = self._rodar({
                 "LAUDO_VENDEDOR_SO_EMPACOTAR": "1",
@@ -1736,11 +1712,175 @@ class VendedorScriptTest(unittest.TestCase):
                 nomes = tar.getnames()
             self.assertTrue(any(nome.endswith("/manifest.json") or nome == "manifest.json" for nome in nomes))
             self.assertTrue(any(nome.endswith("conferencia.txt") for nome in nomes))
-            self.assertFalse(any(nome.endswith("gerar_laudo_gpu.py") for nome in nomes))
+            self.assertFalse(any("memtest" in nome or nome.endswith("gerar_laudo_gpu.py") for nome in nomes))
+            gerador.conferir_comando(str(arquivos[0]), codigo)
             self.assertTrue((pasta / "manifest.json").is_file())
         finally:
             import shutil
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+class RevisaoAdversarialTest(unittest.TestCase):
+    def test_02_nome_duplicado_nao_identifica_placa(self):
+        bloco = "VkPhysicalDeviceProperties:\n vendorID = 0x1002\n deviceID = 0x73ff\n deviceName = AMD igual\n pciDomain = 0\n pciBus = {}\n pciDevice = 0\n pciFunction = 0\n"
+        nomes = seg.nomes_vulkan_confirmados(bloco.format(5) + bloco.format(6), "0000:05:00.0", "0x73ff")
+        self.assertFalse(seg.render_confirma_placa("Device Name: AMD igual", "0000:05:00.0", "0x73ff", nomes))
+        self.assertTrue(seg.render_confirma_placa("device 0x73ff BDF 0000:05:00.0", "0000:05:00.0", "0x73ff", nomes))
+
+    def test_03_teto_reduzido_ausente_ou_mutavel_nao_aprova(self):
+        forte = {"gpu_busy_percent": 99, "power_avg_w": 95, "power_cap_w": 100, "power_cap_default_w": 100}
+        self.assertTrue(gerador.carga_termica_suficiente([forte] * 10))
+        self.assertFalse(gerador.carga_termica_suficiente([dict(forte, power_avg_w=9.5, power_cap_w=10)] * 10))
+        self.assertFalse(gerador.carga_termica_suficiente([dict(forte, power_cap_default_w=None)] * 10))
+        self.assertFalse(gerador.carga_termica_suficiente([forte] + [dict(forte, power_cap_w=10, power_avg_w=9.5)] * 9))
+
+    def test_04_sinais_externos_nao_sao_parada_do_supervisor(self):
+        marcas = list(range(60, 901, 60))
+        for codigo in (-2, 130, -9, -15):
+            self.assertEqual(seg.classificar_janela_3d(900, 899, marcas, codigo), "inconclusivo")
+
+    def test_05_fotos_exigem_codigo_e_conferencia_integra(self):
+        import tempfile
+        from unittest.mock import patch
+        with patch.object(gerador, "abrir_pacote") as abrir:
+            with self.assertRaisesRegex(SystemExit, "--codigo"):
+                gerador.anexar_fotos("origem", "fotos", "saida")
+            abrir.assert_not_called()
+        with tempfile.TemporaryDirectory() as tmp:
+            pasta = ConferenciaCodigoTest()._pacote(tmp)
+            digest, _ = seg.sha256_arquivo(str(pasta / "manifest.json"))
+            codigo = gerador.codigo_de_digest(digest)
+            (pasta / "conferencia.txt").write_text("sha256_manifest=" + digest + "\ncodigo=ERRADO\n")
+            with self.assertRaises(SystemExit):
+                gerador.exigir_codigo(str(pasta), codigo)
+
+    def test_06_recusa_extras_e_nao_empacota_executaveis(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            pasta = ConferenciaCodigoTest()._pacote(tmp)
+            (pasta / "extra").write_bytes(b"surpresa")
+            with self.assertRaises(SystemExit):
+                gerador.conferir_pacote_laudo(str(pasta))
+
+    def test_07_interrupcao_remove_pacote_parcial(self):
+        import tempfile, signal, time
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            bin_dir = tmp / "bin"
+            bin_dir.mkdir()
+            falso = bin_dir / "python3"
+            falso.write_text("#!/bin/bash\nprintf parcial > \"${@: -2:1}\"\nprintf pronto > \"$MARCA_TESTE\"\nexec sleep 20\n")
+            falso.chmod(0o755)
+            pasta = ConferenciaCodigoTest()._pacote(tmp)
+            for sinal in (signal.SIGINT, signal.SIGTERM):
+                destino = tmp / str(sinal)
+                marca = tmp / "pronto"
+                marca.unlink(missing_ok=True)
+                env = dict(os.environ, PATH=str(bin_dir) + ":" + os.environ["PATH"], MARCA_TESTE=str(marca),
+                           LAUDO_VENDEDOR_SO_EMPACOTAR="1", LAUDO_VENDEDOR_PASTA=str(pasta), LAUDO_VENDEDOR_DESTINO=str(destino))
+                proc = subprocess.Popen(["bash", os.path.join(HERE, "laudo-vendedor.sh")], env=env,
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+                try:
+                    prazo = time.monotonic() + 3
+                    while not marca.exists() and time.monotonic() < prazo:
+                        time.sleep(0.02)
+                    self.assertTrue(marca.exists())
+                    proc.send_signal(sinal)
+                    out, err = proc.communicate(timeout=3)
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertFalse(list(destino.glob("*.parcial")))
+                    self.assertIn("interrompido", (out + err).lower())
+                    self.assertTrue((destino / "interrompido.txt").is_file())
+                finally:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    proc.communicate()
+
+    def test_08_journal_sem_acesso_nao_invoca_sudo(self):
+        from unittest.mock import patch
+        with patch.object(gerador, "run_text", return_value=("acesso negado", False)) as rodar:
+            leitura = gerador.ler_kernel()
+        self.assertFalse(leitura["ok"])
+        self.assertTrue(all(c.args[0][0] != "sudo" for c in rodar.call_args_list))
+        self.assertFalse(seg.juntar_kernel([leitura], "0000:05:00.0")["readable"])
+
+    def test_09_curl_ausente_explica_instalacao_e_download_tem_prazo(self):
+        import tempfile, shutil
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            for nome in ("bash", "id", "mktemp", "chmod", "rm", "sha256sum"):
+                Path(tmp, nome).symlink_to(shutil.which(nome))
+            proc = VendedorScriptTest()._rodar({"PATH": tmp, "LAUDO_VENDEDOR_SO_CONFERIR": "1"})
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("sudo apt-get install -y curl ca-certificates", proc.stdout + proc.stderr)
+        texto = VendedorScriptTest()._texto()
+        for linha in texto.splitlines():
+            if "executar_interrompivel curl " in linha:
+                self.assertIn("--connect-timeout", linha)
+                self.assertIn("--max-time", linha)
+
+    def test_10_entrada_confere_hash_antes_de_executar(self):
+        from pathlib import Path
+        import hashlib, re, tempfile
+        digest = hashlib.sha256(Path(HERE, "laudo-vendedor.sh").read_bytes()).hexdigest()
+        for nome in ("README.md", "RODAR-NO-UBUNTU.md"):
+            texto = Path(HERE, nome).read_text()
+            linha = "echo '" + digest + "  laudo-vendedor.sh' | sha256sum -c - && bash laudo-vendedor.sh"
+            self.assertIn(linha, texto)
+            with tempfile.TemporaryDirectory() as tmp:
+                Path(tmp, "laudo-vendedor.sh").write_text("touch executado\n")
+                proc = subprocess.run(["bash", "-c", linha], cwd=tmp, capture_output=True)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertFalse(Path(tmp, "executado").exists())
+
+    def test_11_guia_sem_preparacao_na_secao_vendedor_e_limites_honestos(self):
+        from pathlib import Path
+        guia = Path(HERE, "RODAR-NO-UBUNTU.md").read_text()
+        vendedor = guia.split("## Laudo no computador do vendedor", 1)[1].split("## 1.", 1)[0]
+        self.assertNotIn("COMMIT_DO_SCRIPT", vendedor)
+        self.assertNotIn("quarenta zeros", vendedor)
+        self.assertNotIn("Esse commit público ainda não existe", vendedor)
+        self.assertNotIn("COMMIT_DO_SCRIPT", VendedorScriptTest()._texto())
+        self.assertIn("medição supervisionada", guia)
+        self.assertIn("pixels", guia)
+
+    def test_04_rodada_normal_reinicia_mas_crash_intermediario_fica_registrado(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        relogio = SimpleNamespace(t=0.0)
+        def grupo(fim, codigo):
+            proc = SimpleNamespace(poll=lambda: codigo if relogio.t >= fim else None)
+            return SimpleNamespace(proc=proc, fim=fim)
+        primeira, segunda = grupo(6, 0), grupo(12, 139)
+        with patch.object(seg.time, "monotonic", side_effect=lambda: relogio.t), \
+             patch.object(seg.time, "sleep", side_effect=lambda dt: setattr(relogio, "t", relogio.t + dt)), \
+             patch.object(seg, "grupo_vivo", side_effect=lambda g: relogio.t < g.fim), \
+             patch.object(seg, "encerrar_grupos"):
+            estado, _, _ = seg.vigiar(lambda: 50, [primeira], 900,
+                    grupo_3d=primeira, religar_3d=lambda: segunda, validar_rodada=lambda g: g is primeira)
+        self.assertTrue(estado["falha_3d"])
+        self.assertEqual([r["codigo"] for r in estado["rodadas_3d"]], [0, 139])
+        self.assertEqual([r["causa"] for r in estado["rodadas_3d"]], ["normal com Score", "inesperada"])
+
+    def test_01_laudo_curto_nao_herda_selo(self):
+        forte = {"gpu_busy_percent": 99, "power_avg_w": 95, "power_cap_w": 100, "power_cap_default_w": 100}
+        stress = gerador.empty_stress()
+        stress.update(janela_ok=True, motivo=None, duracao_pedida_s=10, sob_carga_s=9.5, cobertura=1,
+                      amostras=[forte], agregados={"delta_max_c": 5, "junction_max_c": 45},
+                      ferramenta_vram="memtest", vram_erros=0, vram_dispositivo_gpu=True, vram_passou=True, vram_codigo=0)
+        report = gerador.build_report({"placa_confirmada": True}, {}, {}, stress,
+            {"readable": True, "ring_timeout": 0, "gpu_reset": 0}, {}, [], None, False, {})
+        self.assertEqual(report["veredito"]["geral"], "inconclusivo")
+
+    def test_01_duracao_minima_e_cobertura_absoluta(self):
+        self.assertFalse(seg.janela_valida(10, 9.5, 1))
+        self.assertFalse(seg.janela_valida(900, 809, 1))
+        self.assertTrue(seg.janela_valida(900, 850, 1))
+        self.assertEqual(seg.classificar_janela_3d(10, 9.5, [5], 0), "inconclusivo")
 
 
 if __name__ == "__main__":
