@@ -1,0 +1,12 @@
+/.venv/
+/__pycache__/
+/dados_auditoria_rx6600.json
+/laudo_placa_de_video_rx6600.html
+/laudo_placa_de_video_rx6600.pdf
+/laudo-saida/
+# Gerados por laudo-rx6600.sh quando roda direto do repositório
+/memtest_vulkan-*.tar.xz
+/memtest_vulkan-*.tar.xz.parcial
+/resultado-autoteste.txt
+/proveniencia.json
+/fotos/

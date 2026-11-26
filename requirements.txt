@@ -1,0 +1,2 @@
+# Sem pacote Python obrigatório. O gerador usa a biblioteca padrão do Python 3.
+
