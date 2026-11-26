@@ -7,8 +7,8 @@ Gerador Python 3 do laudo de GPU AMD (`amdgpu`) no Ubuntu. Mede identificação 
 No computador do vendedor, sem clonar o repositório e sem fotos:
 
 ```sh
-curl -fsSL -o laudo-vendedor.sh \
-  https://raw.githubusercontent.com/Julianofg/meklaudo-laudo-linux/257ad8b5ac3687e572390f12c15d9d0771004bd9/laudo-vendedor.sh
+curl --connect-timeout 15 --max-time 120 -fsSL -o laudo-vendedor.sh \
+  https://raw.githubusercontent.com/Julianofg/meklaudo-laudo-linux/14356cbbe09a5b2ddeca9065dfa3e86ff0bd683f/laudo-vendedor.sh && \
 echo 'af57e413ed2ebcc577be3a9d23178cf36ccc613c55c5be6b9ce79396a63e4f60  laudo-vendedor.sh' | sha256sum -c - && bash laudo-vendedor.sh
 ```
 
