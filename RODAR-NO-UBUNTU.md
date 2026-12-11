@@ -8,14 +8,14 @@ Quem vende a placa roda o laudo no computador dele, sem fotos e sem os dados do 
 
 ```sh
 curl --connect-timeout 15 --max-time 120 -fsSL -o laudo-vendedor.sh \
-  https://raw.githubusercontent.com/Julianofg/meklaudo-laudo-linux/34ba640b21f586ec82a1701463e22f21be0f44e3/laudo-vendedor.sh && \
-echo '36c36ee141f0e87ae935e5f7864fe39acd178250935d16f2e939532f25b4aa53  laudo-vendedor.sh' | sha256sum -c - && bash laudo-vendedor.sh
+  https://raw.githubusercontent.com/Julianofg/meklaudo-laudo-linux/3e2f6a5586827d299501767042cd313d5365ff67/laudo-vendedor.sh && \
+echo 'ff0f8801f0b19f2aab7b8d33592b47f2ba0bd193960e5ea6b1d9cf3dbf4d6557  laudo-vendedor.sh' | sha256sum -c - && bash laudo-vendedor.sh
 ```
 
 O SHA-256 desse arquivo é:
 
 ```text
-36c36ee141f0e87ae935e5f7864fe39acd178250935d16f2e939532f25b4aa53
+ff0f8801f0b19f2aab7b8d33592b47f2ba0bd193960e5ea6b1d9cf3dbf4d6557
 ```
 
 Se houver mais de uma AMD, baixe o arquivo e rode `bash laudo-vendedor.sh --bdf 0000:05:00.0`.
@@ -72,7 +72,9 @@ Pasta `~/fotos-rx6600`, com estes nomes se os arquivos existirem: `frente.jpg`, 
 
 Se a nota for um PDF de verdade (arquivo regular, não um link, e os bytes começam com `%PDF-`), ponha o caminho em `nota_fiscal_arquivo`. O script grava o SHA-256 desses bytes. Um arquivo de texto renomeado para `.pdf` é recusado.
 
-A vitrine pública só leva três respostas (nota presente, caixa, mineração) e as fotos de frente, verso e caixa, sem metadados. Serial, foto do serial, nota, preço, loja, data, acessórios e horas ficam fora dela.
+A vitrine pública leva três respostas (nota presente, caixa, mineração), o firmware lido, só os quatro últimos caracteres do serial (`•••• 1A2B`) e as fotos de frente, verso e caixa, sem metadados. Serial completo, unique_id, foto do serial, nota, preço, loja, data, acessórios e horas ficam fora dela.
+
+O serial completo fica no laudo HTML privado, no JSON e no manifest para comparar a placa em uma devolução. Alterar o serial depois invalida a conferência com o código anotado. São consultados `serial_number`, `unique_id`, os campos de serial de `board_info` e, se legível sem root, o Device Serial Number do `lspci`. O unique_id fica separado: não é tratado como serial da etiqueta. Sem serial exposto: «não informado pela placa — anote o serial da etiqueta».
 
 ## 2. Trazer o código
 
@@ -106,6 +108,8 @@ grep . /sys/class/drm/card*-*/status
 ```
 
 `journalctl` tem de responder sem senha. Se falhar, o laudo fica inconclusivo; não há tentativa com sudo e log vazio não vira “zero incidente”. O `grep` do headless e o estado do conector são só conferência: não bloqueiam `glmark2-drm` nem `vkmark` com KMS.
+
+O registro da placa aparece em uma linha, por exemplo «0 erros desde 01/01/2030 12:00 (exemplo fictício)». A data é a primeira entrada datada disponível do kernel neste boot, não a data da compra. Ao expandir, aparecem tipo, quantidade, primeira e última ocorrência. O JSON registra `total`, `inicio_registro` (ISO 8601) e `por_tipo` em `log_amdgpu`. Registro inacessível ou incompleto não inventa zero. Uma consulta por período sem novas entradas é válida quando o registro inicial do boot foi lido; um registro inicial vazio continua inconclusivo. Erros adicionais amdgpu são informativos; ring timeout e GPU reset continuam reprovando pelos mesmos critérios.
 
 ## 4. memtest_vulkan v0.5.0
 

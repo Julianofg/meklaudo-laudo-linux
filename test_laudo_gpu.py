@@ -21,6 +21,66 @@ LINHA_68 = (
 
 
 class SegurancaTest(unittest.TestCase):
+    def test_journal_grande_legivel_nao_vira_falta_de_permissao(self):
+        from unittest.mock import patch
+        def journal_lento(cmd, **kwargs):
+            self.assertEqual(cmd[0], "journalctl")
+            if kwargs["timeout"] < 60:
+                raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+            return "2026-11-30T21:44:31-03:00 host kernel: Linux boot\n"
+        with patch.object(subprocess, "check_output", side_effect=journal_lento):
+            leitura = gerador.ler_kernel()
+        self.assertTrue(leitura["ok"])
+        self.assertFalse(leitura["truncado"])
+        self.assertEqual(leitura["fonte"], "journalctl -k -b")
+
+    def test_resumo_kernel_agrupa_ordena_e_nao_duplica_janelas(self):
+        inicio = "2026-11-30T21:44:00-03:00 host kernel: Linux boot"
+        ring1 = "2026-12-01T01:00:00-03:00 host kernel: amdgpu 0000:05:00.0: ring gfx timeout"
+        ring2 = "2026-12-01T02:00:00-03:00 host kernel: amdgpu 0000:05:00.0: ring gfx timeout"
+        reset = "2026-12-01T03:00:00-03:00 host kernel: amdgpu 0000:05:00.0: GPU reset begin!"
+        outro = "2026-12-01T04:00:00-03:00 host kernel: amdgpu 0000:05:00.0: *ERROR* falha extra"
+        alheia = ring1.replace("05:00.0", "06:00.0")
+        def leitura(texto):
+            return {"ok": True, "texto": texto, "fonte": "journalctl -k -b", "truncado": False}
+        log = seg.juntar_kernel([leitura("\n".join([inicio, ring2, reset, ring1, outro, alheia])), leitura(ring2)], "0000:05:00.0")
+        self.assertEqual(log["total"], 4)
+        self.assertEqual(log["inicio_registro"], "2026-11-30T21:44:00-03:00")
+        por_tipo = {item["tipo"]: item for item in log["por_tipo"]}
+        self.assertEqual(por_tipo["ring timeout"], {"tipo": "ring timeout", "quantidade": 2, "primeira": "2026-12-01T01:00:00-03:00", "ultima": "2026-12-01T02:00:00-03:00"})
+        self.assertEqual(por_tipo["GPU reset"]["quantidade"], 1)
+        self.assertEqual(por_tipo["Outros erros amdgpu"]["quantidade"], 1)
+        self.assertEqual(log["ring_timeout"], 2)
+        self.assertEqual(log["gpu_reset"], 1)
+        self.assertEqual(gerador.classificar_log(log["readable"], log["ring_timeout"], log["gpu_reset"], log["incompleto"]), "reprovado")
+        zero = seg.juntar_kernel([leitura(inicio + "\namdgpu: inicializado")], "0000:05:00.0")
+        self.assertEqual(zero["total"], 0)
+        self.assertEqual(zero["por_tipo"], [])
+        vazio = seg.juntar_kernel([leitura("-- No entries --")], "0000:05:00.0")
+        self.assertIsNone(vazio["total"])
+        self.assertIsNone(vazio["inicio_registro"])
+
+    def test_resumo_kernel_incompleto_sem_data_nao_inventa_zero_ou_inicio(self):
+        for texto in ("", "[Mon Nov 30 21:44:00 2026] amdgpu inicializado"):
+            log = seg.juntar_kernel([{"ok": bool(texto), "texto": texto, "truncado": True}], "0000:05:00.0")
+            self.assertIsNone(log["total"])
+            self.assertIsNone(log["inicio_registro"])
+            self.assertNotIn("0 erros", gerador.kernel_html(log))
+        log = seg.juntar_kernel([{"ok": True, "texto": LINHA_68, "truncado": True}], "0000:05:00.0")
+        self.assertEqual(log["total"], 1)
+        self.assertIsNone(log["por_tipo"][0]["primeira"])
+        self.assertIn("registro incompleto", gerador.kernel_html(log))
+
+    def test_janela_journal_vazia_preserva_boot_completo(self):
+        from unittest.mock import patch
+        with patch.object(gerador, "run_text", return_value=("-- No entries --", True)):
+            janela = gerador.ler_kernel("2026-12-01 01:00:00")
+        boot = {"ok": True, "texto": "2026-11-30T21:44:00-03:00 host kernel: Linux boot", "truncado": False}
+        log = seg.juntar_kernel([boot, janela], "0000:05:00.0")
+        self.assertEqual(log["total"], 0)
+        self.assertFalse(log["incompleto"])
+        self.assertEqual(gerador.classificar_log(log["readable"], log["ring_timeout"], log["gpu_reset"], log["incompleto"]), "aprovado")
+
     def test_snapshot_le_ocupacao_numerica_do_sysfs(self):
         import tempfile
         from pathlib import Path
@@ -197,7 +257,7 @@ class SegurancaTest(unittest.TestCase):
         self.assertEqual(gerador.classificar_log(True, 1, 0, True), "reprovado")
         self.assertEqual(gerador.classificar_log(False, None, None, True), "nao_disponivel")
 
-    def test_vitrine_sem_serial_nem_foto(self):
+    def test_vitrine_com_serial_mascarado_sem_foto_da_etiqueta(self):
         segredo = "ABCD1234"
         uid = "UID-SECRETO-9988"
         obs = "texto livre segredo"
@@ -253,11 +313,11 @@ class SegurancaTest(unittest.TestCase):
             "01/2020",
             "LOJA-SECRETA",
             "120.2",
-            "Serial",
             "cabo",
         ):
             self.assertNotIn(proibido, html)
         self.assertIn("frente.jpg", html)
+        self.assertIn("•••• 1234", html)
         self.assertIn("Nota fiscal presente", html)
         completo = gerador.render_html(report, vitrine=False)
         self.assertIn(segredo, completo)
@@ -1340,6 +1400,111 @@ VkPhysicalDeviceProperties:
 
 
 class ConferenciaCodigoTest(unittest.TestCase):
+    def test_kernel_json_e_html_compacto_com_details_sem_javascript(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        texto = "2026-11-30T21:44:00-03:00 host kernel: Linux boot"
+        with tempfile.TemporaryDirectory() as tmp:
+            pasta = self._pacote(tmp)
+            report = json.loads((pasta / "laudo.json").read_text())
+            for erro, total in (("", 0), ("\n2026-12-01T01:00:00-03:00 host kernel: amdgpu 0000:05:00.0: GPU reset begin!", 1)):
+                log = seg.juntar_kernel([{"ok": True, "texto": texto + erro, "fonte": "journalctl -k -b", "truncado": False}], "0000:05:00.0")
+                report["log_amdgpu"] = log
+                report["veredito"] = gerador.avaliar(gerador.empty_stress(), log, False)
+                destino = Path(tmp) / str(total)
+                destino.mkdir()
+                gerador.write_outputs(report, str(destino), [])
+                salvo = json.loads((destino / "laudo.json").read_text())["log_amdgpu"]
+                self.assertEqual(salvo["total"], total)
+                self.assertEqual(salvo["inicio_registro"], "2026-11-30T21:44:00-03:00")
+                for vitrine in (False, True):
+                    html = gerador.render_html(report, vitrine)
+                    self.assertIn(f"<details><summary>{total} erros desde 30/11/2026 21:44</summary>", html)
+                    for titulo in ("Tipo de erro", "Quantidade", "Primeira ocorrência", "Última ocorrência"):
+                        self.assertIn(titulo, html)
+                    self.assertNotIn("<script", html)
+                    self.assertNotIn("sem problemas", html.lower())
+                if total:
+                    self.assertEqual(report["veredito"]["geral"], "reprovado")
+
+    def test_serial_fontes_legiveis_e_ausencia_sem_inventar_etiqueta(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            dev = Path(tmp)
+            self.assertEqual(gerador.read_serial(tmp), (None, None))
+            (dev / "unique_id").write_text("UID-1234\n")
+            self.assertEqual(gerador.read_serial(tmp), (None, "UID-1234"))
+            (dev / "serial_number").write_text("SERIAL-ETIQUETA\n")
+            self.assertEqual(gerador.read_serial(tmp), ("SERIAL-ETIQUETA", "UID-1234"))
+            (dev / "serial_number").write_text("0x0\n")
+            (dev / "board_info").write_text("type : cem\nserial_number : BOARD-123\n")
+            self.assertEqual(gerador.read_serial(tmp)[0], "BOARD-123")
+            (dev / "board_info").unlink()
+            self.assertEqual(gerador.read_serial(tmp, "Capabilities: Device Serial Number 12-34-56-78")[0], "12-34-56-78")
+            self.assertIsNone(gerador.read_serial(tmp, "Capabilities: <access denied>")[0])
+
+    def test_serial_integro_no_pacote_mascarado_na_vitrine_e_codigo_recusa_troca(self):
+        import hashlib
+        import json
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            pasta = self._pacote(tmp)
+            report = json.loads((pasta / "laudo.json").read_text())
+            self.assertIn("não informado pela placa — anote o serial da etiqueta", gerador.render_html(report))
+            report["ident"]["serial"] = "PLACA-SEGREDO-1A2B"
+            report["ident"]["gpu_unique_id"] = "UID-PRIVADO"
+            destino = Path(tmp) / "com-serial"
+            destino.mkdir()
+            paths = gerador.write_outputs(report, str(destino), [])
+            self.assertEqual(json.loads((destino / "laudo.json").read_text())["ident"]["serial"], "PLACA-SEGREDO-1A2B")
+            self.assertEqual(json.loads((destino / "manifest.json").read_text())["ident"]["serial"], "PLACA-SEGREDO-1A2B")
+            self.assertIn("PLACA-SEGREDO-1A2B", (destino / "laudo.html").read_text())
+            vitrine = (destino / "publico" / "laudo-vitrine.html").read_text()
+            self.assertIn("•••• 1A2B", vitrine)
+            for arq in (destino / "publico").rglob("*"):
+                if arq.is_file():
+                    self.assertNotIn("PLACA-SEGREDO", arq.read_text())
+                    self.assertNotIn("UID-PRIVADO", arq.read_text())
+            manifesto = destino / "manifest.json"
+            original = manifesto.read_text()
+            manifesto.write_text(original.replace("PLACA-SEGREDO-1A2B", "OUTRA-PLACA-1A2B"))
+            with self.assertRaises(SystemExit):
+                gerador.exigir_codigo(str(destino), paths["codigo"])
+            manifesto.write_text(original)
+            laudo = destino / "laudo.json"
+            laudo.write_text(laudo.read_text().replace("PLACA-SEGREDO-1A2B", "OUTRA-PLACA-1A2B"))
+            with self.assertRaises(SystemExit):
+                gerador.exigir_codigo(str(destino), paths["codigo"])
+
+    def test_firmware_explicado_no_json_e_nas_duas_paginas(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dev = Path(tmp) / "device"
+            dev.mkdir()
+            (dev / "vbios_version").write_text("113-TESTE\n")
+            with patch.object(gerador, "run_text", return_value=("", False)):
+                ident = gerador.read_identity("card1", str(dev))
+                self.assertEqual(ident["vbios_version"], "113-TESTE")
+                (dev / "vbios_version").unlink()
+                self.assertEqual(gerador.read_identity("card1", str(dev))["vbios_version"], "não lido")
+            pasta = self._pacote(tmp)
+            report = json.loads((pasta / "laudo.json").read_text())
+            self.assertEqual(report["ident"]["firmware_nota"], gerador.FIRMWARE_NOTA)
+            for vitrine in (False, True):
+                html = gerador.render_html(report, vitrine)
+                self.assertIn(gerador.FIRMWARE_NOTA, html)
+                self.assertIn("113-VBIOS-EXEMPLO", html)
+                report["ident"]["vbios_version"] = None
+                self.assertIn("não lido", gerador.render_html(report, vitrine))
+                report["ident"]["vbios_version"] = "113-VBIOS-EXEMPLO"
+
     def _pacote(self, tmp):
         from pathlib import Path
 
@@ -1564,6 +1729,8 @@ class VendedorScriptTest(unittest.TestCase):
         self.assertIsNotNone(ref)
         self.assertIsNotNone(gerar)
         self.assertIsNotNone(seguranca)
+        self.assertEqual(len(re.findall(r'^\s*HASH_GERAR="', texto, re.M)), 1)
+        self.assertEqual(len(re.findall(r'^\s*HASH_SEGURANCA="', texto, re.M)), 1)
         self.assertNotIn("/feat/", texto)
         self.assertNotIn("add-apt-repository", texto)
         for linha in texto.splitlines():

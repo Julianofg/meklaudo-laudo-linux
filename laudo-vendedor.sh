@@ -7,9 +7,9 @@
 set -euo pipefail
 
 # Versão imutável do gerador, conferida antes de importar.
-REF_GERADOR="f0b1878a2103af67442dfcabb98552ee363cfd26"
-HASH_GERAR="83ce7e81bc99acd5668356f3ec239eae163f62e9c0ea2e4c4701273478901c3f"
-HASH_SEGURANCA="87f732220df5127924d5098677a6f02369e754d2e0dc70ff52f886ed0a66850e"
+REF_GERADOR="0093e89e100981808d819c6af376c979c8738c25"
+HASH_GERAR="9f200e8b6c0ab1db526b536dd8ef6eb164027a721f167a966df82eae5092624f"
+HASH_SEGURANCA="aec1cfd0bfbb034bb52d82897c7a95a114a3ec922060fec13ba0335c84d52f1f"
 BASE="${LAUDO_VENDEDOR_BASE:-https://raw.githubusercontent.com/Julianofg/meklaudo-laudo-linux/${REF_GERADOR}}"
 
 TAR_NOME="memtest_vulkan-v0.5.0_DesktopLinux_X86_64.tar.xz"
