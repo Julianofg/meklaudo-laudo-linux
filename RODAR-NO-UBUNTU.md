@@ -8,7 +8,7 @@ Quem vende a placa roda o laudo no computador dele, sem fotos e sem os dados do 
 
 ```sh
 curl --connect-timeout 15 --max-time 120 -fsSL -o laudo-vendedor.sh \
-  https://raw.githubusercontent.com/Julianofg/meklaudo-laudo-linux/3e2f6a5586827d299501767042cd313d5365ff67/laudo-vendedor.sh && \
+  https://raw.githubusercontent.com/Julianofg/meklaudo-laudo-linux/3248a0fcc49cd23ae91535db93f0b1255a3a7220/laudo-vendedor.sh && \
 echo 'ff0f8801f0b19f2aab7b8d33592b47f2ba0bd193960e5ea6b1d9cf3dbf4d6557  laudo-vendedor.sh' | sha256sum -c - && bash laudo-vendedor.sh
 ```
 
