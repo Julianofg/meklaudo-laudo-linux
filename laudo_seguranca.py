@@ -29,6 +29,15 @@ MEMTEST_TAR_SHA256 = "0e058c28b9d0d6eb04f5edeebce73e8106f88c4ea307d46e98c715da61
 
 SOFTWARE = ("llvmpipe", "lavapipe", "softpipe", "swrast", "swiftshader")
 FOTOS_PUBLICAS = ("frente", "verso", "caixa")
+SERIAL_AUSENTE = "não informado pela placa — anote o serial da etiqueta"
+
+
+def serial_publico(serial):
+    """Serial completo pertence ao laudo privado; a vitrine mostra só o sufixo.
+
+    Fotos da etiqueta continuam fora da vitrine, pois podem revelar o restante.
+    """
+    return "•••• " + str(serial)[-4:] if serial else SERIAL_AUSENTE
 
 
 def placa_confirmada(vendor, device, driver):
@@ -569,6 +578,60 @@ def kernel_tem_linhas(texto):
     return False
 
 
+def resumo_kernel(leituras, bdf, completo):
+    """Resumo informativo; não altera os contadores que decidem o veredito."""
+    import re
+    from datetime import datetime
+
+    inicio = None
+    grupos = {}
+    vistos = set()
+    for leitura in leituras:
+        for linha in (leitura.get("texto") or "").splitlines():
+            linha = linha.strip()
+            if not linha:
+                continue
+            data = linha.split()[0]
+            try:
+                instante = datetime.fromisoformat(data)
+                if "T" not in data:
+                    raise ValueError("sem horário")
+                chave_data = instante.timestamp()
+            except ValueError:
+                data, chave_data = None, None
+            if data and leitura.get("ok") and not leitura.get("truncado"):
+                if inicio is None or chave_data < inicio[0]:
+                    inicio = (chave_data, data)
+            if linha in vistos or "amdgpu" not in linha.lower():
+                continue
+            bdfs = re.findall(r"[0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7]", linha)
+            if bdfs and (bdf or "").lower() not in [item.lower() for item in bdfs]:
+                continue
+            if re.search(r"ring\s+\S+\s+timeout", linha, re.I):
+                tipo = "ring timeout"
+            elif re.search(r"GPU reset", linha, re.I):
+                tipo = "GPU reset"
+            elif re.search(r"\berror\b|\bfault\b|\bfailed\b", linha, re.I):
+                tipo = "Outros erros amdgpu"
+            else:
+                continue
+            vistos.add(linha)
+            grupos.setdefault(tipo, []).append((chave_data, data))
+    por_tipo = []
+    for tipo, datas in sorted(grupos.items()):
+        conhecidas = sorted(item for item in datas if item[0] is not None)
+        por_tipo.append({
+            "tipo": tipo, "quantidade": len(datas),
+            "primeira": conhecidas[0][1] if conhecidas else None,
+            "ultima": conhecidas[-1][1] if conhecidas else None,
+        })
+    return {
+        "total": len(vistos) if completo or vistos else None,
+        "inicio_registro": inicio[1] if inicio else None,
+        "por_tipo": por_tipo,
+    }
+
+
 def juntar_kernel(leituras, bdf):
     """leituras: lista de {ok, texto, fonte, truncado}. Não apaga incidente já visto."""
     vistos = set()
@@ -580,7 +643,7 @@ def juntar_kernel(leituras, bdf):
     for leitura in leituras:
         if not leitura.get("ok") or leitura.get("truncado"):
             completo = False
-        elif not kernel_tem_linhas(leitura.get("texto")):
+        elif not kernel_tem_linhas(leitura.get("texto")) and not leitura.get("janela"):
             completo = False
         if leitura.get("fonte"):
             fontes.append(leitura["fonte"])
@@ -595,8 +658,10 @@ def juntar_kernel(leituras, bdf):
     reset = uniao["gpu_reset"]
     linhas = uniao["linhas"]
     tem_incidente = ring > 0 or reset > 0
+    resumo = resumo_kernel(leituras, bdf, completo)
     if not any(item.get("ok") for item in leituras) and not tem_incidente:
         return {
+            **resumo,
             "readable": False,
             "incompleto": True,
             "fonte": None,
@@ -606,6 +671,7 @@ def juntar_kernel(leituras, bdf):
             "erro": "journal do boot inacessível",
         }
     return {
+        **resumo,
         "readable": True if (completo or tem_incidente) else False,
         "incompleto": not completo,
         "fonte": " + ".join(fontes) or None,

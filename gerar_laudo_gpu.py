@@ -40,8 +40,12 @@ import laudo_seguranca as seg
 
 NA = "não disponível"
 NAO_INFORMADO = "não informado"
+FIRMWARE_NOTA = (
+    "Versão do firmware lida da placa. Firmware modificado para mineração costuma trocar essa versão; "
+    "compare com a versão de fábrica do modelo no site do fabricante."
+)
 TOOL = "MekLaudo gerar_laudo_gpu.py"
-PREVIEW_MARK = "prévia com dados de 10/11/2026"
+PREVIEW_MARK = "prévia com dados históricos"
 
 STATUS_PT = {
     "aprovado": "aprovado",
@@ -433,9 +437,19 @@ def _id_sysfs(dev_path, name):
     return None
 
 
-def read_serial(dev_path):
+def read_serial(dev_path, lspci=""):
     """O unique_id do driver não é o serial impresso na etiqueta."""
-    return _id_sysfs(dev_path, "serial_number"), _id_sysfs(dev_path, "unique_id")
+    serial = _id_sysfs(dev_path, "serial_number")
+    if not serial:
+        board = read_sysfs(os.path.join(dev_path, "board_info")) or ""
+        match = re.search(r"^\s*(?:serial_number|serial number|serial)\s*:\s*(\S+)\s*$", board, re.I | re.M)
+        if match and match.group(1) not in {"0", "0x0", "(null)"}:
+            serial = match.group(1)
+    if not serial:
+        match = re.search(r"Device Serial Number\s+([0-9a-fA-F-]+)\b", lspci)
+        if match and match.group(1).replace("-", "").strip("0"):
+            serial = match.group(1)
+    return serial, _id_sysfs(dev_path, "unique_id")
 
 
 def parse_link_lspci(text):
@@ -470,7 +484,7 @@ def read_identity(card_path, dev_path):
     cur_width = read_sysfs(os.path.join(dev_path, "current_link_width")) or parsed["cur_width"]
     max_speed = read_sysfs(os.path.join(dev_path, "max_link_speed")) or parsed["max_speed"]
     max_width = read_sysfs(os.path.join(dev_path, "max_link_width")) or parsed["max_width"]
-    serial, unique_id = read_serial(dev_path)
+    serial, unique_id = read_serial(dev_path, lspci if lspci_ok else "")
     placa = descrever_placa(dev_path)
     vram_total = read_int(os.path.join(dev_path, "mem_info_vram_total"))
     vram_used = read_int(os.path.join(dev_path, "mem_info_vram_used"))
@@ -486,8 +500,10 @@ def read_identity(card_path, dev_path):
         "subsystem_device": read_sysfs(os.path.join(dev_path, "subsystem_device")) or None,
         "model": model,
         "subsystem": subsystem,
-        "vbios_version": read_sysfs(os.path.join(dev_path, "vbios_version")) or None,
+        "vbios_version": read_sysfs(os.path.join(dev_path, "vbios_version")) or "não lido",
+        "firmware_nota": FIRMWARE_NOTA,
         "serial": serial,
+        "serial_nota": None if serial else seg.SERIAL_AUSENTE,
         "gpu_unique_id": unique_id,
         "vram_vendor": (read_sysfs(os.path.join(dev_path, "mem_info_vram_vendor")) or None),
         "vram_total_mib": round(vram_total / (1024 * 1024), 1) if vram_total else None,
@@ -555,9 +571,10 @@ def ler_kernel(since=None):
     cmd = ["journalctl", "-k", "-b", "--no-pager", "-o", "short-iso"]
     if since:
         cmd = cmd + ["--since", since]
-    text, ok = run_text(cmd, timeout=25)
+    # Vários dias de audit/AppArmor podem exceder 25 s mesmo sem erro de acesso.
+    text, ok = run_text(cmd, timeout=120)
     if ok:
-        return {"ok": True, "texto": text, "fonte": "journalctl -k -b", "truncado": False}
+        return {"ok": True, "texto": text, "fonte": "journalctl -k -b", "truncado": False, "janela": bool(since)}
     text, ok = run_text(["dmesg", "-T"], timeout=25)
     if ok:
         return {
@@ -1371,7 +1388,7 @@ def import_legacy(path):
         "mclk_hwmon_mhz": _num(h.get("mclk_mhz")),
         "vddgfx_mv": _num(h.get("vddgfx_mv")),
         "nota": (
-            "Uma leitura de repouso gravada em 10/11/2026. "
+            "Uma leitura histórica de repouso. "
             "O protótipo chamou temp1/temp2/temp3 de edge/junction/mem. "
             "Esta prévia não relê o hwmon."
         ),
@@ -1409,9 +1426,9 @@ def import_legacy(path):
         "mclk_hwmon_mhz": leitura["mclk_hwmon_mhz"],
     }
     stress = empty_stress()
-    stress["motivo"] = "prévia histórica: o estresse não rodou em 10/11/2026"
+    stress["motivo"] = "prévia histórica: o estresse não foi medido"
     stress["motivo_termico"] = stress["motivo"]
-    stress["vram_nota"] = "memtest_vulkan não faz parte da evidência de 10/11/2026"
+    stress["vram_nota"] = "memtest_vulkan não faz parte da evidência histórica"
     log_info = {
         "readable": False,
         "fonte": None,
@@ -1419,7 +1436,7 @@ def import_legacy(path):
         "gpu_reset": None,
         "linhas": [],
         "incompleto": True,
-        "erro": "dmesg/journal não foi gravado na evidência de 10/11/2026",
+        "erro": "dmesg/journal não foi gravado na evidência histórica",
     }
     ex = old.get("extrapolated_lifecycle") or {}
     contexto = {
@@ -1602,6 +1619,10 @@ h1 { font-size: 26px; line-height: 1.15; margin: 0 0 6px; }
 h2 { font-size: 16px; margin: 0 0 10px; }
 p { margin: 0 0 8px; }
 .muted { color: var(--muted); }
+summary { cursor: pointer; min-height: 44px; padding: 10px 0; }
+summary:hover { color: var(--teal); }
+summary:focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }
+.kernel-table { overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; font-size: 14px; }
 th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
 th { font-size: 12px; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
@@ -1675,11 +1696,41 @@ def row(label, value, origem):
 
 
 def mask_serial(serial, vitrine):
-    if vitrine:
-        return None
     if not serial:
-        return NA
-    return str(serial)
+        return seg.SERIAL_AUSENTE
+    return seg.serial_publico(serial) if vitrine else str(serial)
+
+
+def kernel_data(data):
+    if not data:
+        return "não lido"
+    try:
+        return datetime.fromisoformat(data).strftime("%d/%m/%Y %H:%M")
+    except (ValueError, TypeError):
+        return "não lido"
+
+
+def kernel_html(log):
+    total = log.get("total")
+    inicio = kernel_data(log.get("inicio_registro"))
+    linha = f"{total} erros desde {inicio}" if total is not None else f"erros não lidos desde {inicio}"
+    if log.get("incompleto"):
+        linha += " (registro incompleto)"
+    linhas = []
+    for item in log.get("por_tipo") or []:
+        linhas.append(
+            "<tr>" + "".join("<td>" + esc(valor) + "</td>" for valor in (
+                item["tipo"], item["quantidade"], kernel_data(item.get("primeira")), kernel_data(item.get("ultima")),
+            )) + "</tr>"
+        )
+    if not linhas:
+        linhas.append('<tr><td colspan="4">' + ("Nenhum erro registrado nessa coleta." if total == 0 else "Registro não lido por inteiro.") + '</td></tr>')
+    return (
+        "<details><summary>" + esc(linha) + "</summary>"
+        '<div class="kernel-table"><table><tr><th>Tipo de erro</th><th>Quantidade</th>'
+        '<th>Primeira ocorrência</th><th>Última ocorrência</th></tr>'
+        + "".join(linhas) + "</table></div></details>"
+    )
 
 
 def prov_rows(prov, fotos, vitrine):
@@ -1764,9 +1815,10 @@ def render_html(data, vitrine=False):
         banner = f'<p class="banner">{esc(PREVIEW_MARK)}. Esta página não é o laudo definitivo de venda. O que não foi medido está como «{esc(NA)}».</p>'
     crit_rows = []
     for c in verdict["criterios"]:
+        detalhe = kernel_html(data.get("log_amdgpu") or {}) if c["id"] == "amdgpu_log" else esc(c["detalhe"])
         crit_rows.append(
             "<tr><td>" + esc(c["rotulo"]) + "</td><td>" + badge(c["status"])
-            + "</td><td>" + esc(c["detalhe"]) + "</td></tr>"
+            + "</td><td>" + detalhe + "</td></tr>"
         )
     pp_s = ", ".join(
         f'{r["mhz"]:.0f} MHz' + (" *" if r["ativo"] else "") for r in clocks.get("pp_dpm_sclk") or []
@@ -1831,7 +1883,7 @@ def render_html(data, vitrine=False):
   <article class="social-card" aria-label="card 1080 por 1350">
     <div>
       <div class="brand"><div class="mark">M</div><div><strong>MekLaudo</strong><span>laudo de placa de vídeo</span></div></div>
-      {'<p class="pill">PRÉVIA 10/11/2026</p>' if meta.get('previa') else '<p class="pill">MEDIÇÃO</p>'}
+      {'<p class="pill">PRÉVIA HISTÓRICA</p>' if meta.get('previa') else '<p class="pill">MEDIÇÃO</p>'}
       <h3>{esc(card_model)}</h3>
       <p class="sub">{esc(card_sub)}</p>
     </div>
@@ -1894,8 +1946,8 @@ def render_html(data, vitrine=False):
     {row('Revisão', ident.get('revision'), 'medido')}
     {row('Subsystem vendor', ident.get('subsystem_vendor'), 'medido')}
     {row('Subsystem device', ident.get('subsystem_device'), 'medido')}
-    {row('VBIOS', ident.get('vbios_version'), 'medido')}
-    {'' if vitrine else row('Serial comercial da etiqueta', ident.get('serial'), 'medido' if ident.get('serial') else 'ausente')}
+    {row('Firmware (VBIOS)', ident.get('vbios_version') or 'não lido', 'medido' if ident.get('vbios_version') not in (None, '', 'não lido') else 'ausente')}
+    {row('Número de série da placa', mask_serial(ident.get('serial'), vitrine), 'medido' if ident.get('serial') else 'ausente')}
     {'' if vitrine else row('unique_id do driver (não é o da etiqueta)', ident.get('gpu_unique_id'), 'medido' if ident.get('gpu_unique_id') else 'ausente')}
     {row('PCIe negociado', link_now, 'medido')}
     {row('PCIe máximo', link_max, 'medido' if link_max != NA else 'ausente')}
@@ -1903,6 +1955,7 @@ def render_html(data, vitrine=False):
     {row('VRAM', show(ident.get('vram_total_mib'), 'MiB', 0) + (' · ' + str(ident.get('vram_vendor')) if ident.get('vram_vendor') else ''), 'medido')}
     {row('Erros PCIe AER (informação, não substitui o log amdgpu)', aer_txt, 'medido' if aer else 'ausente')}
   </table>
+  <p class="muted">{esc(FIRMWARE_NOTA)}</p>
   <p class="muted">O texto do lspci pode citar mais de um nome comercial. O laudo não escolhe um SKU além dessa string e do subsistema.</p>
 </section>
 <section>
@@ -1975,6 +2028,11 @@ def render_html(data, vitrine=False):
 
 
 def build_report(ident, leitura, clocks, stress, log_info, proveniencia, fotos, contexto, previa, meta_extra):
+    ident = dict(ident)
+    ident["vbios_version"] = ident.get("vbios_version") or "não lido"
+    ident["firmware_nota"] = FIRMWARE_NOTA
+    ident["serial_nota"] = None if ident.get("serial") else seg.SERIAL_AUSENTE
+    log_info = {"total": None, "inicio_registro": None, "por_tipo": [], **log_info}
     agreg = stress.get("agregados") or agregados(stress.get("amostras") or [])
     stress = dict(stress)
     stress["agregados"] = agreg
@@ -2210,6 +2268,7 @@ def write_outputs(report, out_dir, csv_rows, extras=(), csv_bytes=None):
             arquivos.append(item)
     manifest = {
         "meklaudo": "laudo-gpu",
+        "ident": {"serial": report["ident"].get("serial"), "gpu_unique_id": report["ident"].get("gpu_unique_id")},
         "gerado_em": report["meta"]["generated_at"],
         "previa": report["meta"]["previa"],
         "veredito": report["veredito"]["geral"],
@@ -2310,9 +2369,12 @@ def assert_preview_files(out_dir):
         raise SystemExit("prévia ainda traz texto fixo do protótipo: " + ", ".join(bad))
     if 'id="veredito">inconclusivo' not in text:
         raise SystemExit("veredito da prévia não ficou inconclusivo")
-    for hidden in ("Serial", "serial"):
-        if hidden in vit or hidden.lower() in vit.lower():
-            raise SystemExit(f"vitrine expôs dado reservado ({hidden})")
+    ident = json.loads(open(os.path.join(out_dir, "laudo.json"), encoding="utf-8").read())["ident"]
+    for valor in (ident.get("serial"), ident.get("gpu_unique_id")):
+        if valor and len(str(valor)) > 4 and str(valor) in vit:
+            raise SystemExit("vitrine expôs identificador completo da placa")
+    if "fotos/serial." in vit:
+        raise SystemExit("vitrine expôs foto da etiqueta")
     if "ainda não foram anexadas" in vit:
         raise SystemExit("vitrine levou o texto livre da procedência")
     bruto = json.loads(open(os.path.join(out_dir, "laudo.json"), encoding="utf-8").read())
