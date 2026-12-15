@@ -8,7 +8,7 @@ No computador do vendedor, sem clonar o repositório e sem fotos:
 
 ```sh
 curl --connect-timeout 15 --max-time 120 -fsSL -o laudo-vendedor.sh \
-  https://raw.githubusercontent.com/Julianofg/meklaudo-laudo-linux/3248a0fcc49cd23ae91535db93f0b1255a3a7220/laudo-vendedor.sh && \
+  https://raw.githubusercontent.com/Julianofg/meklaudo-laudo-linux/2f6b7871f8afa411ee51abdc65ac39e31a26e1f3/laudo-vendedor.sh && \
 echo '9944857bd35681d0ac927b37551b6a12079abee9bde32c245cbc85cce488585a  laudo-vendedor.sh' | sha256sum -c - && bash laudo-vendedor.sh
 ```
 
