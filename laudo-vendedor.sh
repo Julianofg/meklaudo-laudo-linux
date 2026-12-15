@@ -7,8 +7,8 @@
 set -euo pipefail
 
 # Versão imutável do gerador, conferida antes de importar.
-REF_GERADOR="0093e89e100981808d819c6af376c979c8738c25"
-HASH_GERAR="9f200e8b6c0ab1db526b536dd8ef6eb164027a721f167a966df82eae5092624f"
+REF_GERADOR="0c215fdc020ae1f47ceb5a4a4672ae908d17a89a"
+HASH_GERAR="09ba796ce75910cd8747824353d98a2693fe4cbe1e69b7ebdaa233356a28b412"
 HASH_SEGURANCA="aec1cfd0bfbb034bb52d82897c7a95a114a3ec922060fec13ba0335c84d52f1f"
 BASE="${LAUDO_VENDEDOR_BASE:-https://raw.githubusercontent.com/Julianofg/meklaudo-laudo-linux/${REF_GERADOR}}"
 
@@ -102,6 +102,82 @@ executar_interrompivel() {
   return "$codigo"
 }
 
+# Embutido de recebedor/enviar.sh: nenhum download extra sem hash.
+# HTTP só em loopback e com opt-in explícito dos testes offline.
+enviar() {
+  local protocolo='=https' codigo
+  if [[ $# != 2 || ! -f $2 ]]; then return 2; fi
+  case "$1" in
+    https://*) ;;
+    http://127.0.0.1:*)
+      [[ "${LAUDO_ENVIO_TESTE_LOCAL:-}" = 1 && "$1" =~ ^http://127\.0\.0\.1:[0-9]+/ ]] || return 2
+      protocolo='=http'
+      ;;
+    *) return 2 ;;
+  esac
+  codigo="$(curl --fail --silent --show-error --connect-timeout 15 --max-time "${ENVIO_MAX_TIME:-1800}" \
+    --retry 3 --retry-delay 2 --retry-max-time "${ENVIO_RETRY_MAX:-7200}" --retry-all-errors \
+    --proto "$protocolo" --output /dev/null --write-out '%{http_code}' \
+    --upload-file "$2" "$1" 2>/dev/null)" || return 1
+  [[ "$codigo" == 2?? ]]
+}
+
+enviar_inicio() {
+  local ENVIO_MAX_TIME=30 ENVIO_RETRY_MAX=120
+  [ -n "${LAUDO_ENVIO_INICIO:-}" ] || return 0
+  if env -u PYTHONHOME -u PYTHONPATH -u LD_LIBRARY_PATH python3 - "$TMP" "$DESTINO" "$REF_GERADOR" "${BDF_FLAG[@]}" <<'PYINICIO'
+import datetime as dt
+import fcntl
+import json
+import os
+import sys
+sys.path.insert(0, sys.argv[1])
+import gerar_laudo_gpu as g
+try:
+    card = g.find_amdgpu_card(sys.argv[5] if len(sys.argv) > 5 else None)
+    ident = g.read_identity(card["card_path"], card["dev_path"])
+    os.makedirs(sys.argv[2], mode=0o700, exist_ok=True)
+    # Um contador persistente por destino; não contém URL nem dados do computador.
+    fd = os.open(os.path.join(sys.argv[2], ".tentativas-envio"),
+                 os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "r+") as counter:
+        fcntl.flock(counter, fcntl.LOCK_EX)
+        tentativa = int(counter.read() or "0") + 1
+        counter.seek(0)
+        counter.write(str(tentativa))
+        counter.truncate()
+    inicio = {"horario": dt.datetime.now(dt.timezone.utc).isoformat(),
+              "modelo": ident.get("model"), "bdf": ident.get("pci_bdf"),
+              "vbios": ident.get("vbios_version"), "gerador_commit": sys.argv[3],
+              "tentativa": tentativa}
+    if ident.get("serial"):
+        inicio["serial"] = ident["serial"]
+    with open(os.path.join(sys.argv[1], "inicio.json"), "w", encoding="utf-8") as output:
+        json.dump(inicio, output, ensure_ascii=False)
+except Exception:
+    # Nenhuma exceção deve imprimir dados locais ou a URL assinada.
+    sys.exit(1)
+PYINICIO
+  then
+    if executar_interrompivel enviar "$LAUDO_ENVIO_INICIO" "$TMP/inicio.json"; then
+      ok "Início enviado ao comprador."
+      return 0
+    fi
+  fi
+  aviso "Não consegui enviar o início ao comprador. Vou continuar o laudo."
+  return 0
+}
+
+enviar_pacote() {
+  [ -n "${LAUDO_ENVIO_ARQUIVO:-}" ] || return 0
+  if executar_interrompivel enviar "$LAUDO_ENVIO_ARQUIVO" "$1"; then
+    ok "Laudo enviado ao comprador"
+  else
+    aviso "Não consegui enviar o laudo. Envie manualmente ao comprador o arquivo: $1"
+  fi
+  return 0
+}
+
 ARQUIVO_PACOTE=""
 conferir_entregue() {
   local arq="$1"
@@ -176,6 +252,7 @@ PYPACOTE
   chmod 600 "$arq"
   ARQUIVO_PACOTE="$arq"
   conferir_entregue "$arq"
+  enviar_pacote "$arq"
   codigo_txt="$(awk -F= '/^codigo=/{print $2; exit}' "$pasta/conferencia.txt" 2>/dev/null || true)"
   printf '%s\n' "O arquivo para enviar ao dono está em:"
   printf '%s\n' "$arq"
@@ -248,6 +325,26 @@ conferir_baixado() {
 conferir_baixado
 
 if [ "${LAUDO_VENDEDOR_SO_CONFERIR:-}" = "1" ]; then
+  exit 0
+fi
+
+enviar_inicio
+
+if [ "${LAUDO_VENDEDOR_SEM_CARGA:-}" = "1" ]; then
+  aviso "Teste de envio sem carga. O laudo será inconclusivo."
+  SAIDA="$TMP/laudo-saida"
+  executar_interrompivel env -u PYTHONHOME -u PYTHONPATH -u LD_LIBRARY_PATH python3 \
+    "$TMP/gerar_laudo_gpu.py" "${BDF_FLAG[@]}" --sem-estresse --saida "$SAIDA"
+  if ! env -u PYTHONHOME -u PYTHONPATH -u LD_LIBRARY_PATH python3 - "$SAIDA/laudo.json" <<'PYTESTE'
+import json
+import sys
+with open(sys.argv[1], encoding="utf-8") as arquivo:
+    sys.exit(json.load(arquivo)["veredito"]["geral"] != "inconclusivo")
+PYTESTE
+  then
+    erro "Teste sem carga exige veredito inconclusivo. Pacote não enviado."
+  fi
+  empacotar "$SAIDA" "$DESTINO" "sem-carga"
   exit 0
 fi
 

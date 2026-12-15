@@ -9,13 +9,13 @@ Quem vende a placa roda o laudo no computador dele, sem fotos e sem os dados do 
 ```sh
 curl --connect-timeout 15 --max-time 120 -fsSL -o laudo-vendedor.sh \
   https://raw.githubusercontent.com/Julianofg/meklaudo-laudo-linux/3248a0fcc49cd23ae91535db93f0b1255a3a7220/laudo-vendedor.sh && \
-echo 'ff0f8801f0b19f2aab7b8d33592b47f2ba0bd193960e5ea6b1d9cf3dbf4d6557  laudo-vendedor.sh' | sha256sum -c - && bash laudo-vendedor.sh
+echo '9944857bd35681d0ac927b37551b6a12079abee9bde32c245cbc85cce488585a  laudo-vendedor.sh' | sha256sum -c - && bash laudo-vendedor.sh
 ```
 
 O SHA-256 desse arquivo é:
 
 ```text
-ff0f8801f0b19f2aab7b8d33592b47f2ba0bd193960e5ea6b1d9cf3dbf4d6557
+9944857bd35681d0ac927b37551b6a12079abee9bde32c245cbc85cce488585a
 ```
 
 Se houver mais de uma AMD, baixe o arquivo e rode `bash laudo-vendedor.sh --bdf 0000:05:00.0`.
@@ -244,3 +244,23 @@ Fotos podem mostrar serial, etiqueta ou dados pessoais nos pixels, mesmo sem met
 ## Manutenção da publicação (para o mantenedor)
 
 Depois de publicar um commit com os módulos, rode `bash preparar-publicacao.sh <commit-do-gerador>`. Publique o script com os hashes atualizados e fixe a URL de entrada no commit que contém esse script. Confira o download sem login antes de divulgar.
+
+## Versão v5: envio e privacidade
+
+Se o comprador fornecer uma linha com `LAUDO_ENVIO_INICIO` e
+`LAUDO_ENVIO_ARQUIVO`, o launcher envia o início antes de preparar a carga e o
+pacote conferido ao fim. Envia também resultados reprovados ou inconclusivos.
+Falha de envio não muda o veredito: o vendedor recebe a orientação de enviar
+manualmente o pacote. Sem essas variáveis, nada é enviado.
+
+As URLs são privadas e temporárias; não compartilhe a linha com terceiros.
+O envio está embutido no launcher. Os programas de pedidos e recepção ficam
+somente no servidor do comprador; não são necessários ao vendedor e não fazem
+parte deste repositório.
+
+O laudo mantém kernel e identidade da GPU, inclusive seu serial quando lido.
+Não grava o nome do computador nem caminhos de procedência. As evidências
+textuais removem usuário local, caminhos pessoais, IP e MAC. Os cabeçalhos do
+pacote não levam dono/grupo locais nem horários dos arquivos. A conferência
+continua usando os hashes dos conteúdos. Fotos e declarações escolhidas pela
+pessoa precisam ser revisadas por ela antes de compartilhar.
