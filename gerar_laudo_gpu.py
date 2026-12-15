@@ -17,6 +17,9 @@ from __future__ import annotations
 import argparse
 import csv
 import glob
+import gzip
+import getpass
+import ipaddress
 import hashlib
 import html
 import io
@@ -1441,7 +1444,6 @@ def import_legacy(path):
     ex = old.get("extrapolated_lifecycle") or {}
     contexto = {
         "medido_em": meta.get("generated_at"),
-        "hostname": meta.get("hostname"),
         "os_kernel": meta.get("os_kernel"),
         "host_lifecycle": old.get("host_lifecycle"),
         "session_comparison": old.get("session_comparison"),
@@ -1854,7 +1856,7 @@ def render_html(data, vitrine=False):
         horas = ctx.get("horas_gpu_projetadas")
         ctx_html = (
             "<section><h2>Contexto da coleta antiga</h2>"
-            f"<p>Medido em {esc(show(ctx.get('medido_em')))} no host {esc(show(ctx.get('hostname')))} "
+            f"<p>Medido em {esc(show(ctx.get('medido_em')))} "
             f"({esc(show(ctx.get('os_kernel')))}).</p>"
             f"<p>Horas de motor gráfico projetadas pelo protótipo: {esc(show(horas, 'h'))}. "
             f"{esc(ctx.get('aviso_horas') or '')}</p>"
@@ -1933,7 +1935,7 @@ def render_html(data, vitrine=False):
 <section>
   <h1>{esc(card_model)}</h1>
   <p>{esc(card_sub)}</p>
-  <p class="muted">{'Emissão ' + esc(meta.get('generated_at') or '') if vitrine else 'Emissão ' + esc(meta.get('generated_at') or '') + ' · ' + esc(meta.get('hostname') or NA) + ' · ' + esc(meta.get('os_kernel') or NA)}</p>
+  <p class="muted">{'Emissão ' + esc(meta.get('generated_at') or '') if vitrine else 'Emissão ' + esc(meta.get('generated_at') or '') + ' · ' + esc(meta.get('os_kernel') or NA)}</p>
 </section>
 <section>
   <h2>1. Identificação <span class="badge tag">medido</span></h2>
@@ -2027,6 +2029,37 @@ def render_html(data, vitrine=False):
     return html_doc
 
 
+def texto_sem_dados_locais(texto):
+    """Remove identidade do computador; mantém números e identidade da GPU."""
+    host = platform.node()
+    for valor in (host, host.split(".")[0], getpass.getuser()):
+        if valor:
+            texto = re.sub(r"(?<![\w-])" + re.escape(valor) + r"(?![\w-])", "[local]", texto)
+    texto = re.sub(r"/(?:home|mnt|media|tmp|root)/[^\s\"'<>),;]+", "[caminho local]", texto)
+    texto = re.sub(r"(?i)(?<![\w:])(?:[0-9a-f]{2}:){5}[0-9a-f]{2}(?![\w:])", "[MAC]", texto)
+    def endereco(match):
+        valor = match.group()
+        try:
+            ipaddress.ip_address(valor)
+        except ValueError:
+            return valor
+        return "[IP]"
+    texto = re.sub(r"(?<![\w.:])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![\w.:])|(?<![\w:])[0-9a-fA-F]*:[0-9a-fA-F:]+(?:%[\w]+)?(?![\w:])", endereco, texto)
+    return texto
+
+
+def dados_sem_identidade_local(value):
+    if isinstance(value, dict):
+        return {k: (v if k in ("serial", "gpu_unique_id") else dados_sem_identidade_local(v))
+                for k, v in value.items()
+                if k not in ("hostname", "proveniencia_arquivo", "fonte_previa")}
+    if isinstance(value, list):
+        return [dados_sem_identidade_local(v) for v in value]
+    if isinstance(value, str):
+        return texto_sem_dados_locais(value)
+    return value
+
+
 def build_report(ident, leitura, clocks, stress, log_info, proveniencia, fotos, contexto, previa, meta_extra):
     ident = dict(ident)
     ident["vbios_version"] = ident.get("vbios_version") or "não lido"
@@ -2050,7 +2083,6 @@ def build_report(ident, leitura, clocks, stress, log_info, proveniencia, fotos, 
     now = datetime.now().astimezone()
     meta = {
         "generated_at": now.isoformat(timespec="seconds"),
-        "hostname": platform.node() or None,
         "os_kernel": f"{platform.system()} {platform.release()} ({platform.machine()})",
         "driver": (ident or {}).get("driver"),
         "tool": TOOL,
@@ -2083,6 +2115,7 @@ def build_report(ident, leitura, clocks, stress, log_info, proveniencia, fotos, 
         ],
         "contexto": contexto,
     }
+    body = dados_sem_identidade_local(body)
     canonical = json.dumps(body, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")
     body["meta"]["audit_sha256"] = sha256_bytes(canonical)
     body["_amostras"] = stress.get("amostras") or []
@@ -2195,6 +2228,21 @@ def _dados_anexo(report):
 def write_outputs(report, out_dir, csv_rows, extras=(), csv_bytes=None):
     if os.path.islink(out_dir) or not os.path.isdir(out_dir):
         raise SystemExit("a pasta de saída precisa existir e não ser um link")
+    report = dados_sem_identidade_local(report)
+    body = {k: v for k, v in report.items() if not str(k).startswith("_")}
+    body["meta"] = {k: v for k, v in body["meta"].items() if k != "audit_sha256"}
+    report["meta"]["audit_sha256"] = sha256_bytes(json.dumps(body, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8"))
+    # Saídas de programas podem incluir caminhos de instalação e endereços.
+    for nome in ("estresse-3d.log", "estresse-vram.log", "identidade-vulkan.txt", *extras):
+        path = os.path.join(out_dir, nome)
+        if seg.arquivo_regular(path):
+            bruto = seg.ler_regular(path).decode("utf-8", errors="replace")
+            if nome.endswith(".json"):
+                limpo = _json_texto(dados_sem_identidade_local(json.loads(bruto)))
+            else:
+                limpo = texto_sem_dados_locais(bruto)
+            with open(path, "w", encoding="utf-8") as output:
+                output.write(limpo)
     publico_dir = os.path.join(out_dir, "publico")
     seg.criar_pasta_privada(publico_dir)
     fotos_pub = [
@@ -2517,11 +2565,17 @@ def empacotar_laudo(origem, destino, nome):
     raiz, digest = conferir_pacote_laudo(origem, permitir_trabalho=True)
     man = json.loads(seg.ler_regular(os.path.join(raiz, "manifest.json")))
     nomes = [item["nome"] for item in man["arquivos"]] + ["manifest.json", "conferencia.txt"]
-    with tarfile.open(destino, "w:gz") as tar:
+    def cabecalho_publico(item):
+        item.uid = item.gid = 0
+        item.uname = item.gname = ""
+        item.mtime = 0
+        item.pax_headers = {}
+        return item
+    with open(destino, "wb") as output, gzip.GzipFile(filename="", mode="wb", fileobj=output, mtime=0) as compressed, tarfile.open(fileobj=compressed, mode="w") as tar:
         for relativo in nomes:
             caminho = _arquivo_do_manifest(raiz, relativo)
             if seg.arquivo_regular(caminho):
-                tar.add(caminho, arcname=nome + "/" + relativo, recursive=False)
+                tar.add(caminho, arcname=nome + "/" + relativo, recursive=False, filter=cabecalho_publico)
     with tempfile.TemporaryDirectory(prefix="laudo-validar-") as tmp:
         with tarfile.open(destino, "r:gz") as tar:
             _extrair_tar_seguro(tar, tmp)
@@ -2973,7 +3027,6 @@ def main(argv):
             legacy["contexto"],
             True,
             {
-                "hostname": legacy["meta_antiga"].get("hostname"),
                 "os_kernel": legacy["meta_antiga"].get("os_kernel"),
                 "fonte_previa": legacy["legacy_path"],
                 "fonte_previa_sha256": legacy["legacy_sha256"],

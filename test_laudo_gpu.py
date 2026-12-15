@@ -1166,7 +1166,7 @@ class AnexarFotosTest(unittest.TestCase):
             for chave in ("ident", "leitura", "clocks", "stress", "veredito"):
                 self.assertEqual(novo[chave], antigo[chave])
             self.assertEqual(novo["meta"]["generated_at"], "2026-03-04T05:06:07-03:00")
-            self.assertEqual(novo["meta"]["hostname"], "host-medicao")
+            self.assertNotIn("hostname", novo["meta"])
             self.assertEqual(novo["veredito"]["geral"], "aprovado")
             self.assertEqual(novo["stress"]["agregados"]["junction_max_c"], 70.5)
             self.assertEqual(novo["proveniencia"], antigo["proveniencia"])
